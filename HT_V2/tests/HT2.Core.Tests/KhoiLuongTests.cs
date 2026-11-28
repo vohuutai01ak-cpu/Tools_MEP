@@ -895,6 +895,7 @@ namespace HT2.Core.Tests
             Assert.Equal("Côn thu 800x400/1000x500/L400", muc.Dong[0].MoTa);
             Assert.Contains("côn mở", muc.Dong[0].U);
             Assert.DoesNotContain(kq.ThongTin, t => t.Contains("Gốc mạng lấy ĐẦU HỞ"));
+            Assert.Null(muc.Dong[0].CanKiem);   // soát 23/11 chiều #3: AHU (thiết bị đầu nguồn) không bị báo thừa "thay đầu hở"
         }
 
         [Fact]
@@ -1095,6 +1096,175 @@ namespace HT2.Core.Tests
             Assert.Equal((0, 2), (muc.Khoi[0].DongDau, muc.Khoi[0].DongCuoi));
             Assert.All(muc.Dong.Take(3), d => Assert.Equal(1, d.Cap));
             Assert.Equal(3, muc.Khoi[1].DongDau);
+        }
+
+        // ---------------- soát 23/11 chiều (#1–#3): gót G.2 chỉ khi vào đoạn ngắn qua ĐẦU CUỐI, mạch vòng qua cổ ảo, gốc thiết bị tên lạ ----------------
+
+        /// <summary>
+        /// Ống chủ H 1000x500 L150 vẽ từ x 150 về x 0 (đầu So 0 phía VCD): h0 → VCD → ống → miệng gió; h1 → côn → ống → miệng gió. Không đầu nào cụt.
+        /// </summary>
+        static NutKL OngChuNganTruocVan(Mang m)
+        {
+            var h = m.Ong(P(150, 0, 3000), P(0, 0, 3000), 1000, 500, out var h0, out var h1);
+            var van = m.Nut1(LoaiNutKL.PhuKienOng, "VCD");
+            Mang.Doi(van, h0);
+            var vanRa = Mang.Cong(van, P(350, 0, 3000), X, 1000, 500, Y);
+            m.Ong(P(350, 0, 3000), P(1460, 0, 3000), 1000, 500, out var e0, out var e1);
+            NoiKL.Noi(vanRa, e0);
+            Mang.Doi(m.Nut1(LoaiNutKL.MiengGio), e1);
+            var con = m.Nut1(LoaiNutKL.Con);
+            Mang.Doi(con, h1);
+            var conRa = Mang.Cong(con, P(-400, 0, 3000), -X, 800, 400, Y);
+            m.Ong(P(-400, 0, 3000), P(-1510, 0, 3000), 800, 400, out var f0, out var f1);
+            NoiKL.Noi(conRa, f0);
+            Mang.Doi(m.Nut1(LoaiNutKL.MiengGio), f1);
+            return h;
+        }
+
+        [Fact]
+        public void Co_ao_vao_than_ong_chu_ngan_truoc_VCD_ong_chu_van_ra_dong()
+        {
+            // #1 — AHU-01 → cổ K 400x300 L1000 dừng sát mặt ống chủ H L150 → vào H qua đầu nối ảo trên THÂN H rồi tới VCD. H không phải đoạn ống
+            // giữa gót giày và van (QĐ G.2 chỉ khi vào đoạn ngắn qua ĐẦU CUỐI) → H vẫn ra dòng. Trước đây vế "v.Ao" nhận cả đầu nối ảo trên thân →
+            // mất dòng 'Ống thẳng 1000x500/L150', G1 ghi "bỏ đoạn ống Revit L150", không Cần kiểm.
+            var m = new Mang();
+            var ahu = m.Nut1(LoaiNutKL.ThietBi);
+            ahu.TenThietBi = "AHU-01";
+            var k = m.Ong(P(75, -1500, 3000), P(75, -500, 3000), 400, 300, out var k0, out _);
+            NoiKL.Noi(Mang.Cong(ahu, P(75, -1500, 3000), Y, 400, 300, X), k0);
+            var h = OngChuNganTruocVan(m);
+            var muc = Assert.Single(XepKL.Chay(m.Nut).Muc);
+            var mo = MoTa(muc);
+            Assert.Equal(new[] { "Ống thẳng 400x300/L800", "Chân rẽ 600x300/400x300/L200", "Ống thẳng 1000x500/L150", "Ống thẳng 1000x500/L1110" }, mo.Take(4));
+            Assert.DoesNotContain(muc.Dong, d => (d.U ?? "").Contains("bỏ đoạn ống"));
+            Assert.Equal(new[] { k.Id, h.Id }, Assert.Single(muc.Dong, d => d.Ma == "G1").Ids);
+        }
+
+        [Fact]
+        public void Di_nguoc_qua_tap_vao_than_ong_chu_ngan_truoc_VCD_ong_chu_van_ra_dong()
+        {
+            // #1 (lỗi có từ trước) — gốc AHU phía nhánh, đi NGƯỢC qua tap thật vào thân ống chủ H L150 rồi tới VCD: H vẫn ra dòng
+            var m = new Mang();
+            var h = OngChuNganTruocVan(m);
+            m.Tap(h, P(75, -500, 3000), -Y, 150, 400, 300, X, out var tn);
+            m.Ong(P(75, -650, 3000), P(75, -1650, 3000), 400, 300, out var n0, out var n1);
+            NoiKL.Noi(tn, n0);
+            var ahu = m.Nut1(LoaiNutKL.ThietBi);
+            ahu.TenThietBi = "AHU-01";
+            Mang.Doi(ahu, n1);
+            var muc = Assert.Single(XepKL.Chay(m.Nut).Muc);
+            Assert.Contains("Ống thẳng 1000x500/L150", MoTa(muc));
+            Assert.DoesNotContain(muc.Dong, d => (d.U ?? "").Contains("bỏ đoạn ống"));
+        }
+
+        [Fact]
+        public void Co_ao_ngan_toi_VCD_bo_doan_ong_gop_vao_G1()
+        {
+            // #1 chốt ca dự định — QĐ G.2 với cổ dừng sát mặt ống (không tap): cổ 400x300 dài 330, sau miệng G1 L200 còn 130 tới VCD → lắp thẳng gót,
+            // cổ không ra dòng, Id cổ gắn vào G1
+            var m = new Mang();
+            m.Ong(P(0, 0, 3000), P(1110, 0, 3000), 1000, 500, out _, out _);
+            var co = m.Ong(P(555, -500, 3000), P(555, -830, 3000), 400, 300, out _, out var c1);
+            var van = m.Nut1(LoaiNutKL.PhuKienOng, "VCD");
+            Mang.Doi(van, c1);
+            var vanRa = Mang.Cong(van, P(555, -1030, 3000), -Y, 400, 300, X);
+            m.Ong(P(555, -1030, 3000), P(555, -2030, 3000), 400, 300, out var e0, out _);
+            NoiKL.Noi(vanRa, e0);
+            var muc = Assert.Single(XepKL.Chay(m.Nut).Muc);
+            Assert.Equal(new[] { "Ống thẳng 1000x500/L1110", "Chân rẽ 600x300/400x300/L200", "Ống thẳng 400x300/L1000" }, MoTa(muc));
+            Assert.Contains(co.Id, muc.Dong[1].Ids);
+            Assert.Contains("bỏ đoạn ống Revit L130", muc.Dong[1].U);
+        }
+
+        /// <summary>
+        /// MẠCH VÒNG chữ U: AHU → hộp 1 1000x500 (z 3000, x 0 → 1110) → cút lên (R tâm 300) → ống đứng x 1410 → cút về −X → hộp 2 (z
+        /// <paramref name="zHop2"/>, x 1110 → 0, bịt cuối) + ống cổ x 555 vẽ dừng sát mặt CẢ 2 hộp (tròn Ø<paramref name="tron"/>; 0 = 600x300).
+        /// </summary>
+        static Mang VongHaiHop(double zHop2, double zDuoi, double zTren, double tron, out NutKL co)
+        {
+            var m = new Mang();
+            var ahu = m.Nut1(LoaiNutKL.ThietBi);
+            ahu.TenThietBi = "AHU-01";
+            m.Ong(P(0, 0, 3000), P(1110, 0, 3000), 1000, 500, out var a0, out var a1);
+            NoiKL.Noi(Mang.Cong(ahu, P(0, 0, 3000), X, 1000, 500, Y), a0);
+            var cut1 = m.Nut1(LoaiNutKL.Cut);
+            Mang.Doi(cut1, a1);
+            var c1Ra = Mang.Cong(cut1, P(1410, 0, 3300), Z, 1000, 500, Y);
+            m.Ong(P(1410, 0, 3300), P(1410, 0, zHop2 - 300), 1000, 500, out var d0, out var d1);
+            d0.TrucRong = Y;   // ống đứng: cạnh 1000 vẫn theo Y như 2 hộp
+            d1.TrucRong = Y;
+            NoiKL.Noi(c1Ra, d0);
+            var cut2 = m.Nut1(LoaiNutKL.Cut);
+            Mang.Doi(cut2, d1);
+            var c2Ra = Mang.Cong(cut2, P(1110, 0, zHop2), -X, 1000, 500, Y);
+            m.Ong(P(1110, 0, zHop2), P(0, 0, zHop2), 1000, 500, out var b0, out var b1);
+            NoiKL.Noi(c2Ra, b0);
+            Mang.Doi(m.Nut1(LoaiNutKL.Nap), b1);
+            co = tron > 0 ? m.OngTron(P(555, 0, zDuoi), P(555, 0, zTren), tron, out _, out _) : m.Ong(P(555, 0, zDuoi), P(555, 0, zTren), 600, 300, out _, out _);
+            return m;
+        }
+
+        [Fact]
+        public void Co_tron_ngan_trong_mach_vong_du_2_G3_va_bao_khep_vong()
+        {
+            // #2 — cổ tròn Ø200 dài 300 dừng sát mặt 2 hộp của trục chữ U: cổ tính TRONG G3 (không dòng), đầu kia vào hộp đã đi. Trước đây dừng trước
+            // khi đếm miệng phía đó (G3 N = 1, thực tế 2) và dong rỗng nên mất luôn cảnh báo khép vòng
+            var m = VongHaiHop(3800, 3250, 3550, 200, out var co);
+            var kq = XepKL.Chay(m.Nut);
+            var muc = Assert.Single(kq.Muc);
+            var g3 = Assert.Single(muc.Dong, d => d.Ma == "G3");
+            Assert.Equal(2.0, g3.N);
+            Assert.Contains(co.Id, g3.Ids);
+            Assert.Contains("khép vòng", g3.CanKiem);
+            Assert.DoesNotContain(muc.Dong, d => d.Ma == "D" && !d.Gom);
+        }
+
+        [Fact]
+        public void Co_chu_nhat_hai_dau_ao_trong_mach_vong_du_2_G1()
+        {
+            // #2 — cùng vòng, cổ 600x300 dài 1000 (trừ 2 × 200): đủ 2 dòng G1 chứa Id cổ (trước đây 1) + Cần kiểm khép vòng
+            var m = VongHaiHop(4500, 3250, 4250, 0, out var co);
+            var muc = Assert.Single(XepKL.Chay(m.Nut).Muc);
+            Assert.Equal(2, muc.Dong.Count(d => d.Ma == "G1" && d.Ids.Contains(co.Id)));
+            Assert.Contains("Ống thẳng 600x300/L600", MoTa(muc));
+            Assert.Contains(muc.Dong, d => (d.CanKiem ?? "").Contains("khép vòng"));
+        }
+
+        [Fact]
+        public void Co_tron_ngan_giua_2_hop_khong_vong_2_G3_khong_bao_khep_vong()
+        {
+            // #2 chốt chặn — 2 hộp bịt riêng (không vòng): G3 N = 2, không dòng ống tròn, không cảnh báo khép vòng
+            var kq = XepKL.Chay(HaiHopOngDung(3800, 3250, 3550, tron: 200).Nut);
+            var muc = Assert.Single(kq.Muc);
+            Assert.Equal(2.0, Assert.Single(muc.Dong, d => d.Ma == "G3").N);
+            Assert.DoesNotContain(muc.Dong, d => d.Ma == "D" && !d.Gom);
+            Assert.DoesNotContain(muc.Dong, d => (d.CanKiem ?? "").Contains("khép vòng"));
+            Assert.DoesNotContain(kq.ThongTin, t => t.Contains("khép vòng"));
+        }
+
+        [Theory]
+        [InlineData(false)]   // hộp → nối mềm → côn mở → trục hở
+        [InlineData(true)]    // hộp → mặt bích → côn mở → trục hở
+        public void Hop_ten_la_qua_noi_mem_hoac_bich_toi_con_lam_goc_thi_can_kiem(bool bich)
+        {
+            // #3 — hộp cuối nhánh đặt tên khác (không vav / cav / fcu): cổ thiết bị tính xuyên nối mềm / bích tới côn nên hộp thắng đầu hở trục
+            // 1400x600 (cách cũ: đầu hở thắng). Không đổi gốc, nhưng hết lặng lẽ: Cần kiểm dòng đầu mục
+            var m = new Mang();
+            var hop = m.Nut1(LoaiNutKL.ThietBi);
+            hop.TenThietBi = "SB-2.05";
+            hop.Ho = "Single Duct Terminal";
+            var pk = bich ? m.Nut1(LoaiNutKL.Bich) : m.Nut1(LoaiNutKL.PhuKienOng, "Flexible Connector");
+            double x = bich ? 0 : 200;
+            NoiKL.Noi(Mang.Cong(pk, P(0, 0, 3000), -X, 650, 450, Y), Mang.Cong(hop, P(0, 0, 3000), X, 650, 450, Y));
+            var raPk = Mang.Cong(pk, P(x, 0, 3000), X, 650, 450, Y);
+            var con = m.Nut1(LoaiNutKL.Con);
+            NoiKL.Noi(Mang.Cong(con, P(x, 0, 3000), -X, 650, 450, Y), raPk);
+            var conRa = Mang.Cong(con, P(x + 400, 0, 3000), X, 1400, 600, Y);
+            m.Ong(P(x + 400, 0, 3000), P(x + 1510, 0, 3000), 1400, 600, out var a0, out _);
+            NoiKL.Noi(conRa, a0);
+            var muc = Assert.Single(XepKL.Chay(m.Nut).Muc);
+            Assert.StartsWith("SB-2.05", muc.Ten);   // gốc không đổi
+            Assert.Contains("thay đầu hở", muc.Dong[0].CanKiem);
         }
     }
 }

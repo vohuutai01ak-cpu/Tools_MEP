@@ -524,11 +524,14 @@ namespace HT2.Revit.Thu
         }
 
         /// <summary>Chạy vùng <paramref name="vung"/> qua đúng khung (móc thử: không hộp thoại, bảng mặc định của vùng, mọi nhóm hệ). caView false = đang chọn.</summary>
-        internal static LuotHe ChayVung(UIApplication app, Document doc, VungGiaDo vung, bool caView)
+        internal static LuotHe ChayVung(UIApplication app, Document doc, VungGiaDo vung, bool caView, bool xemTruoc = false)
         {
             var truoc = new HashSet<long>(Gia(doc).Select(f => Compat.Id(f.Id)));
             var boCa = DatGiaDo.CaViewThu;
+            var phanCu = DatGiaDo.PhanThu;
             DatGiaDo.VungThu = vung;
+            if (xemTruoc) DatGiaDo.PhanThu = PhanGiaDo.Dung;
+            DatGiaDo.XemTruocThu = xemTruoc;
             DatGiaDo.NhomOngThu = null;   // mọi nhóm hệ (như anh bật đủ chip)
             DatGiaDo.CaViewThu = caView;
             var sw = Stopwatch.StartNew();
@@ -537,6 +540,8 @@ namespace HT2.Revit.Thu
             {
                 DatGiaDo.CaViewThu = boCa;
                 DatGiaDo.VungThu = null;
+                DatGiaDo.PhanThu = phanCu;
+                DatGiaDo.XemTruocThu = false;
             }
             sw.Stop();
             return new LuotHe
@@ -1136,7 +1141,7 @@ namespace HT2.Revit.Thu
             // ---- (d) anh 23/11 17:00 "level 00 là cốt HOÀN THIỆN, cốt thật âm xuống — tool bám theo kết cấu": sàn KẾT CẤU (Structural) mặt ở level − 50
             // + lớp hoàn thiện 50 (không kết cấu) mặt ở level, cùng lỗ quanh ống gió 400x200. Khung phải tì MẶT KẾT CẤU (đáy khung = level − 50), không
             // ở level 00: (d1) lỗ 500x300 — 2 đầu thanh thấy cả 2 mặt → chọn mặt kết cấu; (d2) lỗ 1600x1600 — vươn tới mép kết cấu (thò 750);
-            // (d3) lỗ 2800x2800 — không với tới → khung vẫn ở cao độ kết cấu + Cần kiểm (bản trước: khung theo level lơ lửng trên mặt kết cấu)
+            // (d3) lỗ 2800x2800 — không với tới và không có tường: báo đúng ống và bỏ qua vị trí.
             var kHt = new FilteredElementCollector(doc).OfClass(typeof(FloorType)).Cast<FloorType>().FirstOrDefault(x => x.Name == "HT2 thử lớp hoàn thiện 50");
             Duct gd1, gd2, gd3;
             using (var t = new Transaction(doc, "HT2 thử khung: kết cấu dưới cốt hoàn thiện"))
@@ -1173,8 +1178,44 @@ namespace HT2.Revit.Thu
                 gd3 = DungLo(x0 + 36000 * mm, cyd, 6000, 2800, 2800);
                 if (t.Commit() != TransactionStatus.Committed) { so.Bo("khung bám kết cấu (d)", "không dựng được sàn kết cấu + lớp hoàn thiện"); return; }
             }
-            foreach (var (o, nhan, lyDoCan) in new[] { (gd1, "(d1) lỗ 500x300", (string)null), (gd2, "(d2) lỗ 1600x1600", "Thanh khung dài"),
-                                                         (gd3, "(d3) lỗ 2800x2800", "cao độ kết cấu") })
+            uidoc.Selection.SetElementIds(new List<ElementId> { gd2.Id, gd3.Id });
+            int SoFamily() => new FilteredElementCollector(doc).OfClass(typeof(Family)).GetElementCount();
+            int familyTruoc = SoFamily();
+            BuocTiep apDung = null;
+            DatGiaDo.BuocApDungThu = b => apDung = b;
+            LuotHe xem;
+            try { xem = ChayVung(app, doc, VungGiaDo.OngGio, false, xemTruoc: true); }
+            finally { DatGiaDo.BuocApDungThu = null; }
+            so.Kiem("xem trước (d2, d3): dự kiến một khung, hỏi kiểm ống thiếu điểm tì, không đặt giá hoặc nạp family",
+                apDung?.NhanNut == "Áp dụng" && xem.Moi.Count == 0 && SoFamily() == familyTruoc && xem.Bc?.LoiTool.Count == 0 &&
+                xem.Bc.Dongs.Any(d => d.Muc == Muc.Xong && d.NoiDung.Contains("1 khung dự kiến") && d.Ids.Contains(Compat.Id(gd2.Id))) &&
+                xem.Bc.Dongs.Any(d => d.Muc == Muc.CanKiem && d.LyDo.Contains("Chưa đủ điểm tì") && d.Ids.Contains(Compat.Id(gd3.Id))),
+                xem.Bc?.TomTat());
+
+            if (apDung != null)
+            {
+                using (var nhom = new TransactionGroup(doc, "HT2 thử áp dụng sau xem trước"))
+                {
+                    nhom.Start();
+                    try
+                    {
+                        uidoc.Selection.SetElementIds(new List<ElementId> { gd1.Id });
+                        apDung.Chay(app);
+                        var daDat = Gia(doc).Where(f => LaKhung(f) && new[] { gd1, gd2, gd3 }.Any(o => OngCua(f).Contains(o.UniqueId))).ToList();
+                        so.Kiem("áp dụng: dùng đúng vùng đã xem dù đã đổi vùng chọn, bỏ chỗ thiếu điểm tì",
+                            daDat.Count == 1 && OngCua(daDat[0]).Contains(gd2.UniqueId), Runner.LanTruoc?.TomTat());
+                    }
+                    finally { if (nhom.HasStarted() && !nhom.HasEnded()) nhom.RollBack(); }
+                }
+            }
+
+            uidoc.Selection.SetElementIds(new List<ElementId> { gd3.Id });
+            var loRong = ChayVung(app, doc, VungGiaDo.OngGio, false);
+            so.Kiem("khung (d3) lỗ 2800x2800: không đặt giá và báo thiếu điểm tì đúng ống",
+                loRong.Moi.Count == 0 && loRong.Bc?.LoiTool.Count == 0 && loRong.Bc.Dongs.Any(d => d.Muc == Muc.CanKiem &&
+                    d.LyDo.Contains("Chưa đủ điểm tì") && d.Ids.Contains(Compat.Id(gd3.Id))), loRong.Bc?.TomTat());
+
+            foreach (var (o, nhan, lyDoCan) in new[] { (gd1, "(d1) lỗ 500x300", (string)null), (gd2, "(d2) lỗ 1600x1600", "Thanh khung dài") })
             {
                 uidoc.Selection.SetElementIds(new List<ElementId> { o.Id });
                 var l = ChayVung(app, doc, VungGiaDo.OngGio, false);

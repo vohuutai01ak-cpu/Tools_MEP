@@ -163,7 +163,7 @@ namespace HT2.Revit.Khung
             int chung = bc.SoDongChung(Muc.CanKiem) + bc.SoDongChung(Muc.KhongLam);
             if (chung > 0) chiTiet.Add(chung + " ghi chú chung");
             if (bc.SoLienQuan > 0) chiTiet.Add(bc.SoLienQuan + " phần tử liên quan");
-            if (!bc.DaHuy && bc.Dongs.Any(d => d.Muc == Muc.Xong)) chiTiet.Add("Ctrl+Z một lần = hoàn tác cả lần chạy (1 bước Undo)");
+            if (!bc.LaXemTruoc && !bc.DaHuy && bc.Dongs.Any(d => d.Muc == Muc.Xong)) chiTiet.Add("Ctrl+Z một lần = hoàn tác cả lần chạy (1 bước Undo)");
             _phu.ToolTip = _camXuc.ToolTip = string.Join(" · ", chiTiet);
             DatCamXuc(bc);
 
@@ -555,16 +555,22 @@ namespace HT2.Revit.Khung
         void DatTiepTheo(BuocTiep tiep)
         {
             _tiepTheo = tiep;
-            _nutXong.ToolTip = tiep == null ? "Đóng bảng kết quả (Esc)" : "Đóng bảng kết quả, mở lại hộp thoại ở vùng " + tiep.Ten + " để làm tiếp (Esc: chỉ đóng)";
+            if (_nutXong.Content is StackPanel p && p.Children[1] is TextBlock chu)
+                chu.Text = tiep?.NhanNut ?? "Xong";
+            _nutXong.ToolTip = tiep?.GoiY ?? (tiep == null ? "Đóng bảng kết quả (Esc)" : "Đóng bảng kết quả, mở lại hộp thoại ở vùng " + tiep.Ten + " để làm tiếp (Esc: chỉ đóng)");
         }
 
         /// <summary>Xong: đóng bảng; có bước tiếp (vd Đổi kiểu → Chia đốt) thì gửi Revit chạy tiếp khi rảnh. Esc / nút X: chỉ đóng.</summary>
         void BamXong()
         {
             var tiep = _tiepTheo;
+            if (tiep != null && !ChayBuocTiep.Yeu(tiep))
+            {
+                BaoTrangThai("Revit chưa nhận yêu cầu. Chờ lệnh đang chạy kết thúc rồi thử lại.");
+                return;
+            }
             _tiepTheo = null;
             Close();
-            if (tiep != null && !ChayBuocTiep.Yeu(tiep)) NhatKy.Loi("Bước tiếp: " + tiep.Ten, new InvalidOperationException("Revit chưa nhận yêu cầu chạy tiếp"));
         }
 
         Button NutAnToan(string chu, string kh, Action viec, string kieu)

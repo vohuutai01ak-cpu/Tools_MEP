@@ -66,6 +66,52 @@ namespace HT2.Core.Tests
         public void Buoc_ctrl_khong_ha_muc_nguoi_dung_da_chon(double dangDung, int huong, int phanTramDat, int mong)
             => Assert.Equal(mong, CoCuaSo.Buoc(dangDung, huong, phanTramDat));
 
+        [Theory]
+        // soát 23/11 chiều #5: Ctrl − trên hộp bị kẹp hạ mức chung (150 → 110), Ctrl + → 125 (hộp vẫn kẹp 1,137) — Ctrl + kế tiếp phải TRẢ LẠI mức
+        // trước khi hạ (trước đây kẹt ở 125: Buoc(1,137; +1) = 125 = mức hiện tại, mọi hộp thoại khác nhỏ đi)
+        [InlineData(1.137, 1, 125, 150, 150)]
+        [InlineData(1.137, 1, 125, 0, 125)]      // không nhớ mức (anh chọn 125 ở menu): như #22
+        [InlineData(1.137, 1, 150, 0, 150)]
+        [InlineData(0.813, 1, 90, 100, 100)]
+        [InlineData(1.1, 1, 110, 150, 125)]      // lăn lên còn nâng được: bước thường, chưa trả mức nhớ
+        [InlineData(1.137, -1, 125, 150, 110)]   // lăn xuống: như cũ
+        public void Buoc_ctrl_cong_tra_lai_muc_truoc_khi_ha(double dangDung, int huong, int phanTramDat, int mucTruocKhiHa, int mong)
+            => Assert.Equal(mong, CoCuaSo.Buoc(dangDung, huong, phanTramDat, mucTruocKhiHa));
+
+        [Theory]
+        [InlineData(1706.7, 1018.7, 150, 110, 125, 150)]   // laptop 150 %: hộp Giá đỡ 880×860 kẹp 1,137
+        [InlineData(1366, 728, 100, 80, 90, 100)]          // màn 1366×768 chọn 100 %: hộp kẹp 0,813
+        public void Chuoi_ctrl_tru_cong_cong_tren_hop_bi_kep_ve_lai_muc_da_chon(double vungRong, double vungCao, int chon, int sau1, int sau2, int sau3)
+        {
+            // đúng đường phím tắt: tỉ lệ thật của hộp theo mức chung (TiLe), bước, cập nhật mức nhớ
+            int muc = chon, nho = 0;
+            int Bam(int huong)
+            {
+                double tl = CoCuaSo.TiLe(vungRong, vungCao, 880, 860, muc, false);
+                int p = CoCuaSo.Buoc(tl, huong, muc, nho);
+                nho = CoCuaSo.NhoMucTruocKhiHa(tl, huong, muc, p, nho);
+                muc = p;
+                return p;
+            }
+            Assert.Equal(new[] { sau1, sau2, sau3 }, new[] { Bam(-1), Bam(+1), Bam(+1) });
+            Assert.Equal(0, nho);   // đã trả lại mức → quên mức nhớ
+        }
+
+        [Theory]
+        [InlineData(549.67, 469, 0, 752, 283, 469)]               // dải dưới lưu ở màn cao 1018,67 → mở lại trên màn 752: kéo lên cho lọt đáy
+        [InlineData(20, 1058.67, 0, 1018.67, 0, 1018.67)]         // cao hơn vùng (ca D ThuBocKL): co = vùng, mép trên = đỉnh vùng
+        [InlineData(60, 520, 0, 1018.67, 60, 520)]                // lọt vùng: giữ nguyên
+        [InlineData(50, 1300, 0, 1392, 50, 1300)]                 // lưu ở màn cao hơn, mở lại đúng màn đó (#24): giữ cỡ
+        [InlineData(-100, 400, 0, 1000, 0, 400)]                  // thò lên trên / sang trái: đẩy vào
+        [InlineData(1700, 900, 1707, 2560, 1707, 900)]            // màn thứ hai bên phải (vùng bắt đầu 1707)
+        public void Kep_doan_vao_vung_lam_viec_man_chua_no(double dau, double co, double vungDau, double vungDai, double dauMong, double coMong)
+        {
+            // soát 23/11 chiều #6: chỗ nhớ cửa sổ Bốc KL kẹp vào vùng làm việc của màn CHỨA nó — hàng chân (Xuất Excel / Đóng) không nằm dưới taskbar
+            var k = CoCuaSo.KepDoan(dau, co, vungDau, vungDai);
+            Assert.Equal(dauMong, k.dau, 2);
+            Assert.Equal(coMong, k.co, 2);
+        }
+
         [Fact]
         public void Nhan_muc()
         {

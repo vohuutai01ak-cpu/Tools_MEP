@@ -94,6 +94,39 @@ namespace HT2.Revit.Khung
             catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException || ex is InvalidOperationException) { return false; }
         }
 
+        /// <summary>
+        /// Vùng làm việc (DIP WPF) của màn CHỨA hình chữ nhật <paramref name="r"/> (DIP): màn giao nhiều nhất, không giao thì màn gần nhất; lỗi → màn
+        /// chính. Kẹp chỗ nhớ cửa sổ theo màn của CHÍNH nó, không theo màn Revit — giữ ý #24 (soát 23/11 chiều #6).
+        /// </summary>
+        internal static Rect VungLamViecCua(Visual w, Rect r)
+        {
+            try
+            {
+                var dpi = VisualTreeHelper.GetDpi(w);
+                double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1, sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1;
+                var rc = new RECT { L = (int)(r.Left * sx), T = (int)(r.Top * sy), R = (int)(r.Right * sx), B = (int)(r.Bottom * sy) };
+                IntPtr mon = MonitorFromRect(ref rc, GanNhat);
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi) && mi.rcWork.R > mi.rcWork.L && mi.rcWork.B > mi.rcWork.T)
+                    return new Rect(mi.rcWork.L / sx, mi.rcWork.T / sy, (mi.rcWork.R - mi.rcWork.L) / sx, (mi.rcWork.B - mi.rcWork.T) / sy);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException || ex is EntryPointNotFoundException || ex is InvalidOperationException) { }
+            return SystemParameters.WorkArea;
+        }
+
+        /// <summary>
+        /// Kẹp chỗ + cỡ <paramref name="r"/> (DIP) vào vùng làm việc của màn CHỨA nó (<see cref="CoCuaSo.KepDoan"/> cả 2 chiều): cỡ không quá vùng, dời
+        /// cho lọt — đổi độ phân giải / tỷ lệ Windows / taskbar, đổi màn rời, kéo mép dưới đè taskbar thì hàng chân vẫn thấy (soát 23/11 chiều #6).
+        /// Không đặt MaxHeight (giữ ý #24).
+        /// </summary>
+        internal static Rect KepVaoManChua(Visual w, Rect r)
+        {
+            var v = VungLamViecCua(w, r);
+            var doc = CoCuaSo.KepDoan(r.Top, r.Height, v.Top, v.Height);
+            var ngang = CoCuaSo.KepDoan(r.Left, r.Width, v.Left, v.Width);
+            return new Rect(ngang.dau, doc.dau, ngang.co, doc.co);
+        }
+
         static double Ap(Window w, FrameworkElement noiDung, Rect vung, double rongChuan, double caoChuan, bool lon, bool chiNoiDung = false)
         {
             double s = CoCuaSo.TiLe(vung.Width, vung.Height, rongChuan, caoChuan, TiLeGiaoDien.PhanTram, lon);
@@ -204,7 +237,7 @@ namespace HT2.Revit.Khung
                 int p;
                 if (e.Key == Key.OemPlus || e.Key == Key.Add) p = BuocTiLe(w, +1);
                 else if (e.Key == Key.OemMinus || e.Key == Key.Subtract) p = BuocTiLe(w, -1);
-                else if (e.Key == Key.D0 || e.Key == Key.NumPad0) p = 0;
+                else if (e.Key == Key.D0 || e.Key == Key.NumPad0) { p = 0; QuenMucNho(); }
                 else return;
                 e.Handled = true;
                 TiLeGiaoDien.Dat(p);
@@ -217,7 +250,38 @@ namespace HT2.Revit.Khung
             };
         }
 
-        /// <summary>Mức phần trăm sau một bước Ctrl trên cửa sổ <paramref name="w"/> (bộ thử gọi đúng hàm phím tắt dùng).</summary>
-        internal static int BuocTiLe(Window w, int huong) => CoCuaSo.Buoc(LayTiLe(w), huong, TiLeGiaoDien.PhanTram);
+        static readonly object _khoaMuc = new object();
+        /// <summary>Mức chung TRƯỚC lần Ctrl − hạ trên hộp bị kẹp (0 = không nhớ) — chỉ trong phiên, không lưu tệp (soát 23/11 chiều #5).</summary>
+        static int _mucTruocKhiHa;
+        /// <summary>Mức chung do chính phím Ctrl đặt lần cuối (−1 = chưa): mức chung khác số này (anh chọn ở menu kính lúp, đọc lại tệp cài đặt) → quên mức nhớ.</summary>
+        static int _mucPhimDat = -1;
+
+        static void QuenMucNho()
+        {
+            lock (_khoaMuc)
+            {
+                _mucTruocKhiHa = 0;
+                _mucPhimDat = -1;
+            }
+        }
+
+        /// <summary>
+        /// Mức phần trăm sau một bước Ctrl trên cửa sổ <paramref name="w"/> (bộ thử gọi đúng hàm phím tắt dùng; nơi gọi đặt <see cref="TiLeGiaoDien.Dat"/>
+        /// đúng số trả về). Nhớ mức trước lần Ctrl − trên hộp bị kẹp để Ctrl + trả lại (soát 23/11 chiều #5: Ctrl −, Ctrl +, Ctrl + trước đây kẹt 125 thay
+        /// 150 → mọi hộp thoại khác nhỏ đi).
+        /// </summary>
+        internal static int BuocTiLe(Window w, int huong)
+        {
+            int dat = TiLeGiaoDien.PhanTram;
+            double tl = LayTiLe(w);
+            lock (_khoaMuc)
+            {
+                if (dat != _mucPhimDat) _mucTruocKhiHa = 0;
+                int p = CoCuaSo.Buoc(tl, huong, dat, _mucTruocKhiHa);
+                _mucTruocKhiHa = CoCuaSo.NhoMucTruocKhiHa(tl, huong, dat, p, _mucTruocKhiHa);
+                _mucPhimDat = p;
+                return p;
+            }
+        }
     }
 }

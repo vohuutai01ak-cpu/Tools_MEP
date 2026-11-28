@@ -281,6 +281,8 @@ namespace HT2.Core.KetQua
             return string.IsNullOrWhiteSpace(t) ? macDinh : t.Trim();
         }
 
+        public bool LaXemTruoc { get; set; }
+
         public Dong Xong(string noiDung, IEnumerable<long> ids = null, IEnumerable<long> idsLienQuan = null)
             => Them(Muc.Xong, noiDung, null, ids, idsLienQuan, false);
 

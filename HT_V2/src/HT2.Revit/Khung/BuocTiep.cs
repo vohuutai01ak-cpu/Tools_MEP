@@ -11,6 +11,8 @@ namespace HT2.Revit.Khung
     {
         /// <summary>Tên bước (gợi ý trên nút Xong), vd "Chia đốt".</summary>
         public string Ten;
+        public string NhanNut;
+        public string GoiY;
         public Action<UIApplication> Chay;
     }
 

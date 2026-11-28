@@ -163,6 +163,13 @@ namespace HT2.Revit.Thu
             so.Kiem("A: một mục", kq.Muc.Count == 1, kq.Muc.Count + " mục");
             if (muc == null) return;
             GhiMuc(so, muc, "A");
+
+            var nutVung = BocKLOngGio.DocVungChon(doc, new List<Element> { a2 });
+            var kqVung = XepKL.Chay(nutVung, BocKLOngGio.TuyChon(doc, out _));
+            so.Kiem("A: quét chỉ một ống giữa tuyến, không đọc ống hoặc phụ kiện nối bên ngoài",
+                nutVung.Count == 1 && nutVung[0].Id == Compat.Id(a2.Id) && nutVung[0].Cong.Any(c => c.NgoaiPhamVi) &&
+                kqVung.SoDong == 1 && kqVung.Muc[0].Dong[0].Ids.SequenceEqual(new[] { Compat.Id(a2.Id) }),
+                nutVung.Count + " phần tử · " + kqVung.SoDong + " dòng");
             string tenHe = mau.get_Parameter(BuiltInParameter.RBS_SYSTEM_NAME_PARAM)?.AsString();
             so.GhiChu("A: tên mục \"" + muc.Ten + "\" (hệ ống mẫu \"" + tenHe + "\")");
 

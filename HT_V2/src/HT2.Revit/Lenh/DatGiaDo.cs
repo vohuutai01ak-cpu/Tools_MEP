@@ -78,6 +78,11 @@ namespace HT2.Revit.Lenh
 
         /// <summary>Bộ thử: phần giá (Ngang / Đứng) — null = cả hai (hành vi trước 23/11).</summary>
         internal static PhanGiaDo? PhanThu { get; set; }
+        internal static bool XemTruocThu { get; set; }
+        internal static Action<BuocTiep> BuocApDungThu { get; set; }
+
+        Action<NguCanh, IList<ElementId>> _moApDung;
+        IList<ElementId> _ongDaXem;
 
         /// <summary>Bộ thử (chẩn đoán khoảng giá): ghi kế hoạch rải từng tuyến + vị trí bị bỏ và vì sao. null = tắt.</summary>
         internal static Action<string> NhatKyRaiThu { get; set; }
@@ -238,6 +243,7 @@ namespace HT2.Revit.Lenh
             BangGiaDo bang;
             var nhomOng = new List<LoaiGiaDo>();
             var phan = PhanGiaDo.CaHai;
+            bool xemTruoc = false;
             if (CaViewThu.HasValue)
             {
                 vung = VungThu ?? VungGiaDo.OngGio;
@@ -245,6 +251,7 @@ namespace HT2.Revit.Lenh
                 bang = BangThu != null ? CuaSoGiaDo.Sao(BangThu) : MacDinhCua(vung);
                 if (NhomOngThu != null) nhomOng.AddRange(NhomOngThu);
                 phan = PhanThu ?? PhanGiaDo.CaHai;
+                xemTruoc = XemTruocThu && phan == PhanGiaDo.Dung;
             }
             else
             {
@@ -273,6 +280,7 @@ namespace HT2.Revit.Lenh
                     vung = tc.Vung;
                     caView = tc.CaView;
                     phan = tc.Phan;
+                    xemTruoc = tc.XemTruoc;
                     bang = tc.Bang ?? bangVung[vung];
                     if (tc.NhomOng != null) nhomOng.AddRange(tc.NhomOng);
                     // lưu theo dự án, khoá CỦA VÙNG, NGAY khi bấm Chạy (lệnh lỗi giữa chừng thì bảng anh vừa sửa vẫn còn cho lần sau)
@@ -291,6 +299,41 @@ namespace HT2.Revit.Lenh
             else if (vung == VungGiaDo.MangCap) nc.DoiTenLenh(TenMangCap);
             if (BuocTyThu > 0) bang.TyLamTronMm = BuocTyThu;
             bc.PhamVi = (caView ? "Cả view \"" + view?.Name + "\"" : "Tự chọn") + (phan == PhanGiaDo.Ngang ? " · giá ngang" : phan == PhanGiaDo.Dung ? " · giá đứng" : "");
+            if (xemTruoc)
+            {
+                bc.LaXemTruoc = true;
+                nc.DoiTenLenh("Xem trước giá đứng · " + (vung == VungGiaDo.OngNuoc ? "Ống nước" : vung == VungGiaDo.MangCap ? "Máng cáp" : "Ống gió"));
+                _moApDung = (ctx, ids) =>
+                {
+                    var ten = vung == VungGiaDo.OngNuoc ? TenOngNuoc : vung == VungGiaDo.MangCap ? TenMangCap : Ten;
+                    ctx.TiepTheo = new BuocTiep
+                    {
+                        Ten = ten,
+                        NhanNut = "Áp dụng",
+                        GoiY = "Tính lại trên các ống đã xem và đặt giá đủ điều kiện (Esc: chỉ đóng)",
+                        Chay = app =>
+                        {
+                            if (!doc.IsValidObject || view == null || !view.IsValidObject || app.ActiveUIDocument?.Document != doc || app.ActiveUIDocument.ActiveView.Id != view.Id)
+                            {
+                                TaskDialog.Show("HT2", "Hãy mở lại đúng mô hình và view rồi xem trước giá đứng lần nữa.");
+                                return;
+                            }
+                            var lenh = new DatGiaDo { _ongDaXem = ids };
+                            Runner.Chay(app, ten, ncMoi =>
+                            {
+                                ncMoi.BaoCao.PhamVi = "Ống đã xem trước · " + view.Name;
+                                lenh.ChayVung(ncMoi, view, false, bang, vung, nhomOng, PhanGiaDo.Dung);
+                            });
+                        },
+                    };
+                    BuocApDungThu?.Invoke(ctx.TiepTheo);
+                };
+            }
+            ChayVung(nc, view, caView, bang, vung, nhomOng, phan);
+        }
+
+        void ChayVung(NguCanh nc, View view, bool caView, BangGiaDo bang, VungGiaDo vung, List<LoaiGiaDo> nhomOng, PhanGiaDo phan)
+        {
             if (vung == VungGiaDo.OngGio) ChayOngGio(nc, view, caView, bang, phan);
             else ChayCacHe(nc, view, caView, bang, vung, nhomOng, phan);
         }
@@ -310,7 +353,8 @@ namespace HT2.Revit.Lenh
             nc.DoGio.Buoc("chọn");
             List<Element> ongs;
             var ngoai = new List<Element>();
-            if (caView)
+            if (_ongDaXem != null) ongs = _ongDaXem.Select(doc.GetElement).Where(e => e is Duct).ToList();
+            else if (caView)
             {
                 if (view == null || view.IsTemplate || view is ViewSheet || view is ViewSchedule)
                 {
