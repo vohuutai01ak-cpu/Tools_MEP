@@ -95,6 +95,8 @@ namespace HT2.Core.KhoiLuong
         public string Khoa { get; set; }
         public List<DongKL> Dong { get; } = new List<DongKL>();
         public List<KhoiKL> Khoi { get; } = new List<KhoiKL>();
+        /// <summary>Phần tử đã duyệt của tuyến, gồm cả phần tử không có dòng KL riêng.</summary>
+        public List<long> IdTuyen { get; } = new List<long>();
         public override string ToString() => Ten + " (" + Dong.Count + " dòng)";
     }
 

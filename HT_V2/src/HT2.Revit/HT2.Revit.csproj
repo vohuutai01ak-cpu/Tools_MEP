@@ -61,6 +61,8 @@
 
   <ItemGroup Condition="'$(TargetFramework)'=='net48'">
     <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.IO.Compression" />
   </ItemGroup>
 
   <!-- Icon ribbon (gói ICON_REVIT 21/11, xem Icons\00_DOC_TRUOC.txt): nhúng PNG, tên tài nguyên phẳng HT2.Icons.<tên>.png -->

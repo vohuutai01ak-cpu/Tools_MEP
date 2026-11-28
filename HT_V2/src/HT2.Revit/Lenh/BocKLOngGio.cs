@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Mechanical;
+using Autodesk.Revit.UI;
+using Autodesk.Revit.UI.Selection;
 using HT2.Core.HinhHoc;
 using HT2.Core.KhoiLuong;
 using HT2.Core.Luat;
@@ -12,10 +14,12 @@ using HT2.Revit.Khung;
 
 namespace HT2.Revit.Lenh
 {
+    internal enum PhamViBocKL { CaView, ChonTuyen, QuetVung }
+
     /// <summary>
     /// BỐC KL ỐNG GIÓ (anh 23/11 — làm mới, KHÔNG theo V1): đọc mạng ống gió sau Chia đốt (mỗi ống Revit một dòng, theo mô hình) → xếp 2 cấp
     /// (lõi <see cref="XepKL"/>) → cửa sổ danh sách (bấm dòng tới ống / phụ kiện, tick đã kiểm) → Xuất Excel đúng khuôn file KL tổng.
-    /// Phạm vi: đang chọn → TRỌN mạng chứa phần chọn; không chọn → cả view đang mở (phần ngoài view là đầu hở).
+    /// Phạm vi: cả view, mạng nối với các ống chọn, hoặc chỉ các phần tử nằm trong lượt quét vùng.
     /// Lệnh CHỈ ĐỌC mô hình.
     /// </summary>
     [Autodesk.Revit.Attributes.Transaction(Autodesk.Revit.Attributes.TransactionMode.Manual)]
@@ -35,41 +39,80 @@ namespace HT2.Revit.Lenh
         internal static KetQuaKL KetQuaThu { get; private set; }
         internal static List<NutKL> NutThu { get; private set; }
 
+        PhamViBocKL? _phamVi;
+
+        internal static string ChayPhamVi(UIApplication app, PhamViBocKL phamVi, Action daChonXong, Action<int, string> tienTrinh)
+        {
+            var lenh = new BocKLOngGio { _phamVi = phamVi, _daChonXong = daChonXong, _tienTrinh = tienTrinh };
+            var kq = lenh.ChayTu(app);
+            if (kq == Result.Cancelled) return "Đã dừng hoặc huỷ chọn phạm vi.";
+            if (kq == Result.Failed) return "Không bốc được khối lượng. Xem nhật ký HT2.";
+            return lenh._ghiChuPhamVi;
+        }
+
+        Action _daChonXong;
+        Action<int, string> _tienTrinh;
+        string _ghiChuPhamVi;
+
         protected override void Chay(NguCanh nc)
         {
             var doc = nc.Doc;
             var bc = nc.BaoCao;
             var view = nc.UiDoc.ActiveView;
+            KetQuaThu = null;
+            NutThu = null;
             var idChon = nc.UiDoc.Selection.GetElementIds();
             // phần chọn do chính danh sách KL đặt (bấm dòng) mà còn y nguyên → coi như không chọn (không thu hẹp lặng lẽ về một mạng)
-            bool chonCuaDanhSach = idChon.Count > 0 && CuaSoKL.ChonBoiCuaSo != null && CuaSoKL.ChonBoiCuaSo.SetEquals(idChon.Select(Compat.Id));
+            bool chonCuaDanhSach = CuaSoKL.LaPhanChonDanhSach(doc, idChon.Select(Compat.Id));
             var chon = chonCuaDanhSach ? new List<Element>() : HatGiong(doc, idChon);
-            if (CaViewThu == null && idChon.Count > 0 && !chonCuaDanhSach && chon.Count == 0)
+            nc.TuMoCuaSo = _phamVi.HasValue;
+            if (!_phamVi.HasValue && !CaViewThu.HasValue && chon.Count == 0 && Runner.HienKetQua)
             {
-                // có chọn mà không ra phần tử mạng ống gió nào → báo, KHÔNG tự chuyển sang cả view
-                bc.KhongCoGiDeLam("Phần đang chọn không thuộc mạng ống gió (ống, phụ kiện, bảo ôn, hệ, thiết bị / miệng gió đã nối ống) — bỏ chọn để bốc cả view.");
+                var tcMo = TuyChon(doc, out var tuyChonMo);
+                nc.TuMoCuaSo = true;
+                bc.KhongCoGiDeLam("Đang chờ chọn phạm vi bốc khối lượng.");
+                CuaSoKL.Hien(nc.UiApp, doc, new KetQuaKL(), new List<NutKL>(), tcMo, tuyChonMo,
+                    "Chọn phạm vi bốc khối lượng", null, null);
                 return;
             }
-            if (chonCuaDanhSach) bc.GhiThongTin("Phần đang chọn là do danh sách KL lần trước đặt — bốc lại cả view.");
-            bool caView = CaViewThu ?? chon.Count == 0;
+            var kieu = _phamVi ?? ((CaViewThu ?? chon.Count == 0) ? PhamViBocKL.CaView : PhamViBocKL.ChonTuyen);
+            if (view == null || view.IsTemplate || view is ViewSheet || view is ViewSchedule)
+            {
+                _ghiChuPhamVi = "Mở mặt bằng, mặt cắt hoặc view 3D có ống gió rồi chạy lại.";
+                bc.KhongCoGiDeLam(_ghiChuPhamVi);
+                return;
+            }
+            if (kieu == PhamViBocKL.QuetVung)
+                chon = nc.ChoAnh(() => nc.UiDoc.Selection.PickElementsByRectangle(new LocMang(false),
+                    "Kéo quét vùng có ống gió cần bốc. Tool chỉ bốc các phần tử được Revit chọn trong vùng.").ToList());
+            else if (kieu == PhamViBocKL.ChonTuyen && !CaViewThu.HasValue && (_phamVi.HasValue || chon.Count == 0))
+            {
+                var ids = nc.ChoAnh(() => nc.UiDoc.Selection.PickObjects(ObjectType.Element, new LocMang(true),
+                    "Chọn một ống trên mỗi tuyến cần bốc. Bấm Finish để đọc các tuyến nối với phần chọn.").Select(r => r.ElementId).ToList());
+                chon = HatGiong(doc, ids);
+            }
+
+            _daChonXong?.Invoke();
+            _tienTrinh?.Invoke(30, "Đang đọc mạng ống gió…");
             nc.DoGio.Buoc("đọc mạng");
+            bool caView = kieu == PhamViBocKL.CaView;
+            bool quetVung = kieu == PhamViBocKL.QuetVung;
             List<NutKL> nut;
             string phamVi;
             if (caView)
             {
-                if (view == null || view.IsTemplate || view is ViewSheet || view is ViewSchedule)
-                {
-                    bc.KhongCoGiDeLam("View đang mở không phải mặt bằng / mặt cắt / 3D — mở view có ống gió hoặc chọn ống rồi bấm lại.");
-                    return;
-                }
-                var trongView = new FilteredElementCollector(doc, view.Id).WherePasses(new ElementMulticategoryFilter(LoaiMang)).WhereElementIsNotElementType().ToList();
-                nut = DocMangKL.Doc(doc, trongView, new HashSet<long>(trongView.Select(e => Compat.Id(e.Id))));
+                nut = DocCaView(doc, view);
                 phamVi = "Cả view \"" + view.Name + "\"";
+            }
+            else if (quetVung)
+            {
+                nut = DocVungChon(doc, chon);
+                phamVi = "Vùng quét · " + chon.Count + " phần tử · \"" + view.Name + "\"";
             }
             else
             {
                 nut = DocMangKL.Doc(doc, chon, null, out var tk);
-                phamVi = "Mạng chứa " + chon.Count + " phần tử đang chọn";
+                phamVi = "Tuyến tự chọn · " + chon.Count + " điểm chọn · \"" + view.Name + "\"";
                 nc.DoGio.Ghi("vòng nối ảo", tk.SoVong);
                 nc.DoGio.Ghi("ứng viên nối ảo", tk.SoUngVien);
                 if (tk.ChamTran)
@@ -79,21 +122,47 @@ namespace HT2.Revit.Lenh
             bc.PhamVi = phamVi;
             if (!nut.Any(n => n.Loai == LoaiNutKL.Ong))
             {
-                bc.KhongCoGiDeLam(caView ? "View không có ống gió nào đang hiện." : "Phần tử đang chọn không thuộc mạng ống gió nào.");
+                _ghiChuPhamVi = caView ? "View không có ống gió nào đang hiện." : quetVung ? "Vùng quét không có ống gió nào được chọn." : "Phần tử đang chọn không thuộc mạng ống gió nào.";
+                bc.KhongCoGiDeLam(_ghiChuPhamVi);
                 return;
             }
             nc.DoGio.Buoc("xếp KL");
+            _tienTrinh?.Invoke(70, "Đang tính và xếp bảng khối lượng…");
             var tc = TuyChon(doc, out var tuyChon);
             if (tc.GhiChuBang != null) bc.GhiThongTin(tc.GhiChuBang);
             var kq = XepKL.Chay(nut, tc);
             nc.DoGio.Ghi("dòng", kq.SoDong);
+            if (kq.SoDong == 0)
+            {
+                _ghiChuPhamVi = "Phạm vi đã đọc không có dòng khối lượng để hiển thị.";
+                bc.KhongCoGiDeLam(_ghiChuPhamVi);
+                return;
+            }
             bc.Xong("Bốc KL: " + kq.Muc.Count + " mục, " + kq.SoDong + " dòng" + (kq.SoCanKiem > 0 ? " (" + kq.SoCanKiem + " dòng cần kiểm — tô hồng)" : ""));
             foreach (var t in kq.ThongTin.Take(20)) bc.GhiThongTin(t);
             KetQuaThu = kq;
             NutThu = nut;
             if (!Runner.HienKetQua) return;
             nc.TuMoCuaSo = true;
-            CuaSoKL.Hien(nc.UiApp, doc, kq, nut, tc, tuyChon, phamVi, caView ? view.Id : null, chon.Select(e => Compat.Id(e.Id)).ToList());
+            _tienTrinh?.Invoke(92, "Đang cập nhật bảng khối lượng…");
+            CuaSoKL.Hien(nc.UiApp, doc, kq, nut, tc, tuyChon, phamVi, caView ? view.Id : null, chon.Select(e => Compat.Id(e.Id)).ToList(), quetVung, giuCuaSo: _phamVi.HasValue);
+        }
+
+        internal static List<NutKL> DocCaView(Document doc, View view)
+        {
+            var trong = new FilteredElementCollector(doc, view.Id).WherePasses(new ElementMulticategoryFilter(LoaiMang)).WhereElementIsNotElementType().ToList();
+            return DocMangKL.Doc(doc, trong, new HashSet<long>(trong.Select(e => Compat.Id(e.Id))));
+        }
+
+        internal static List<NutKL> DocVungChon(Document doc, List<Element> chon)
+            => DocMangKL.DocVung(doc, chon, new HashSet<long>(chon.Select(e => Compat.Id(e.Id))));
+
+        sealed class LocMang : ISelectionFilter
+        {
+            readonly bool _chonTuyen;
+            public LocMang(bool chonTuyen) { _chonTuyen = chonTuyen; }
+            public bool AllowElement(Element e) => LaMangGio(e) || (_chonTuyen && (e is IndependentTag || e is InsulationLiningBase));
+            public bool AllowReference(Reference r, XYZ p) => true;
         }
 
         internal static readonly List<BuiltInCategory> LoaiMang = new List<BuiltInCategory>
@@ -223,6 +292,10 @@ namespace HT2.Revit.Lenh
         /// <summary>Tệp KL tổng dùng làm MẪU (tool chỉ CHÉP, không ghi vào tệp này).</summary>
         public string TepMau { get; set; }
         public string ThuMucXuat { get; set; }
+        /// <summary>Danh sách chữ cái cột cần ẩn khi xuất, cách nhau bằng dấu phẩy. Null dùng mặc định.</summary>
+        public string CotExcelAn { get; set; }
+        /// <summary>File đích riêng của người dùng. Bỏ trống thì chỉ hiện xuất tệp mới.</summary>
+        public string TepExcelCaNhan { get; set; }
     }
 
     /// <summary>
@@ -300,7 +373,9 @@ namespace HT2.Revit.Lenh
             return DocMot(doc, ung, new HashSet<long>(ung.Select(e => Compat.Id(e.Id))));
         }
 
-        static List<NutKL> DocMot(Document doc, IEnumerable<Element> hat, HashSet<long> phamVi)
+        internal static List<NutKL> DocVung(Document doc, IEnumerable<Element> hat, HashSet<long> phamVi) => DocMot(doc, hat, phamVi, vungNghiem: true);
+
+        static List<NutKL> DocMot(Document doc, IEnumerable<Element> hat, HashSet<long> phamVi, bool vungNghiem = false)
         {
             var nut = new Dictionary<long, NutKL>();
             var cong = new Dictionary<(long, int), CongKL>();
@@ -335,7 +410,7 @@ namespace HT2.Revit.Lenh
                         if (n.LaDung) continue;   // không đi qua điểm dừng
                         bool laDung = LaDiemDung(o);
                         // cả view: phần tử ống / phụ kiện ngoài view là đầu hở; điểm dừng (thiết bị, miệng gió, ống mềm) vẫn đọc để biết gốc / nối ống mềm
-                        if (phamVi != null && !phamVi.Contains(oid) && !laDung) continue;
+                        if (phamVi != null && !phamVi.Contains(oid) && (vungNghiem || !laDung)) continue;
                         if (daXet.Add(oid)) hang.Enqueue(o);
                     }
                 }
@@ -426,6 +501,9 @@ namespace HT2.Revit.Lenh
             else return null;
             n.TenHe = e.get_Parameter(BuiltInParameter.RBS_SYSTEM_NAME_PARAM)?.AsString();
             n.VietTatHe = e.get_Parameter(BuiltInParameter.RBS_SYSTEM_ABBREVIATION_PARAM)?.AsString();
+            if (string.IsNullOrWhiteSpace(n.VietTatHe) && e.get_Parameter(BuiltInParameter.RBS_DUCT_SYSTEM_TYPE_PARAM)?.AsElementId() is ElementId idHe
+                && idHe != ElementId.InvalidElementId && doc.GetElement(idHe) is MEPSystemType loaiHe)
+                n.VietTatLoaiHe = loaiHe.Abbreviation;
             if (n.Loai != LoaiNutKL.ThietBi && n.Loai != LoaiNutKL.MiengGio && n.Loai != LoaiNutKL.OngMem) n.LopBoc = LopBoc(doc, e);
             return n;
         }

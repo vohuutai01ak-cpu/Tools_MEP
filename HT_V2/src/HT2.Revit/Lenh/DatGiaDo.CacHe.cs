@@ -97,7 +97,8 @@ namespace HT2.Revit.Lenh
             nc.DoGio.Buoc("chọn");
             List<Element> ds;
             var ngoai = new List<Element>();
-            if (caView)
+            if (_ongDaXem != null) ds = _ongDaXem.Select(doc.GetElement).Where(e => mang ? e is CableTray : e is Pipe).ToList();
+            else if (caView)
             {
                 if (view == null || view.IsTemplate || view is ViewSheet || view is ViewSchedule)
                 {

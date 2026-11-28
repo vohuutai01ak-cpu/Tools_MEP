@@ -74,7 +74,7 @@ namespace HT2.Revit
             var kl = app.CreateRibbonPanel(TenTab, "Khối lượng");
             Nut(kl, dll, typeof(Lenh.BocKLOngGio), "Bốc KL\nống gió", "hvac_kl_excel", "KL", BieuTuong.Hvac, true,
                 "Bốc khối lượng ống gió theo mô hình (sau Chia đốt): mỗi ống / phụ kiện một dòng, xếp 2 cấp — trục chính lớn → nhỏ, rồi từng nhánh (nhánh con nằm trong khối nhánh). Xuất Excel đúng khuôn file KL tổng.",
-                "Chọn ống / phụ kiện → bốc trọn mạng chứa phần chọn; không chọn → bốc cả view. Cửa sổ danh sách: bấm dòng để tới ống trên mô hình, tick dòng đã kiểm, dòng cần kiểm tô hồng có lý do. Bấm Xuất Excel: tool chép file mẫu sang file mới (không ghi vào file KL tổng của anh).");
+                "Chọn Cả view, Chọn tuyến hoặc Quét vùng. Trong bảng KL, gõ tên hệ hoặc cỡ ống để tìm, hoặc tra từ ống đang chọn trong Revit. Xuất Excel chép file mẫu sang file mới.");
 
             // icon hệ thống he_ket_qua / he_nhat_ky (anh duyệt 21/11) gắn qua Icons\gan_lenh.txt; thiếu thì icon chữ KQ / NK
             var ht = app.CreateRibbonPanel(TenTab, "HT2");

@@ -1,10 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Electrical;
 using Autodesk.Revit.DB.Mechanical;
 using Autodesk.Revit.DB.Plumbing;
+using HT2.Core;
 using HT2.Core.Luat;
 using HT2.Revit.Khung;
 
@@ -326,6 +328,7 @@ namespace HT2.Revit.Lenh
 
             // 4) giá đã có (mọi nhóm giá): khung → không đặt trùng; ê ke → giá trên trục là mốc đỡ (chạy lại / chọn một phần không thêm trùng)
             var daCo = cots.Count > 0 ? GiaDaCo(doc) : new List<XYZ>();
+            var thieuDiemTi = new HashSet<ViecDung>();
             foreach (var v in coTram)
             {
                 var con = new List<TramDung>();
@@ -335,11 +338,26 @@ namespace HT2.Revit.Lenh
                     // nới cửa sổ tới sàn + 800 cho mọi giá thì ê ke giữa tầng cũ làm mất khung khi chạy lại
                     bool co = daCo.Any(q => Math.Abs(q.X - t.Tam.X) <= 100 * MM && Math.Abs(q.Y - t.Tam.Y) <= 100 * MM && q.Z - t.SanZ >= -50 * MM
                                             && q.Z - t.SanZ <= 250 * MM);
-                    if (co) v.DaCo++;
+                    if (co)
+                    {
+                        v.DaCo++;
+                        if (t.KhongTi) BaoKhungThieuDiemTi(v, t, daCoKhung: true);
+                    }
                     else con.Add(t);
                 }
                 v.Tram.Clear();
                 v.Tram.AddRange(con);
+            }
+
+            void BaoKhungThieuDiemTi(ViecDung v, TramDung t, bool daCoKhung = false)
+            {
+                thieuDiemTi.Add(v);
+                var id = t.Doan != null && t.Doan.TrongPhamVi ? t.Doan.E.Id : v.C.DaiDien.Id;
+                string lyDo = t.TheoLevel ? "Chưa đọc được mặt tì từ mô hình hoặc link kết cấu"
+                    : "Chưa đủ điểm tì ở hai đầu khung và chưa có ê ke thay thế phù hợp";
+                string cot = DonVi.FtSangMm(t.SanZ).ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("vi-VN"));
+                bc.CanKiem("Khung tại cốt dự án " + cot + " mm",
+                    lyDo + (daCoKhung ? " — kiểm tra khung đã có" : " — bỏ qua vị trí này"), new[] { Compat.Id(id) });
             }
 
             // 5) ê ke: cao độ trên cả ống đứng, giữ phần anh chọn, né phụ kiện
@@ -397,7 +415,8 @@ namespace HT2.Revit.Lenh
                         if (!v.C.TrongChon(z, 1 * MM)) continue;
                         var ek = TimTuong(v.C, z, khoTuong, kheRong, kheSau, ten, be0, day0, t.SanZ + 100 * MM, out _);
                         if (ek == null) continue;
-                        bool khungHong = t.KhongTi || (t.TheoLevel && t.CanKiem == null) || (t.CanKiem ?? "").IndexOf("không tì", StringComparison.Ordinal) >= 0;
+                        bool khungHong = t.KhongTi;
+                        if (khungHong && (zt.Item2 || ek.CanKiem != null || EkeCham(v.C, ek, cots))) continue;
                         double thepKhung = 2 * (t.RongMm + 2 * t.LeMm), thepEke = ThepEke(ek, be0);
                         bool reHon = ek.CanKiem == null && ek.KheMm <= SatTuongMm && thepEke < thepKhung - 1 && !zt.Item2;
                         if (!khungHong && !reHon) continue;
@@ -486,6 +505,18 @@ namespace HT2.Revit.Lenh
                         if (EkeCham(v.C, ek, cots)) ek.CanKiem = "Ê ke chạm ống đứng bên cạnh — gộp / dời";
             }
 
+            // Giữ các trạm chưa đủ điểm tì trong báo cáo, kể cả khi cùng ống vẫn có giá ở vị trí khác.
+            foreach (var v in viec)
+            {
+                foreach (var t in v.Tram.Where(t => t.KhongTi)) BaoKhungThieuDiemTi(v, t);
+                v.Tram.RemoveAll(t => t.KhongTi);
+            }
+            if (_moApDung != null)
+            {
+                BaoXemTruocGiaDung(nc, vung, ten, dung, viec, thieuDiemTi);
+                return;
+            }
+
             // 7) family (chỉ loại có việc; nạp TRƯỚC khi tra type — TimType nhớ cả lần không thấy) → giá theo bảng
             var canKhung = viec.Where(v => v.Tram.Count > 0).ToList();
             var canEke = viec.Where(v => v.Eke.Count > 0).ToList();
@@ -498,7 +529,6 @@ namespace HT2.Revit.Lenh
                 // dòng mặc định HT2 thay dòng bảng thiếu → family HT2 của dòng đó cũng nạp
                 NapFamily(nc, ho.Where(h => BangDung(bang, h) || (h == HoKhung(vung) && canKhung.Any(v => v.KhungMacDinh))
                                                || (h == HoEke(vung) && canEke.Any(v => v.EkeMacDinh))).ToList());
-                int khungLevel = 0;
                 var sym = TimType(doc);
                 var lvs = new FilteredElementCollector(doc).OfClass(typeof(Level)).Cast<Level>().ToList();
                 foreach (var v in canKhung)
@@ -518,7 +548,6 @@ namespace HT2.Revit.Lenh
                     foreach (var t in v.Tram)
                     {
                         var e = t.Doan?.E ?? c.DaiDien;
-                        if (t.TheoLevel) khungLevel++;
                         if (t.Huong == null) MacDinhKhung(c, t);
                         // phương thanh + phần thò đã chọn (ChonHuongKhung — thanh ngắn nhất tì đủ 2 kết cấu)
                         v.Gia.Add(new GiaDat
@@ -545,8 +574,6 @@ namespace HT2.Revit.Lenh
                         });
                     }
                 }
-                if (khungLevel > 0)
-                    bc.GhiThongTin(khungLevel + " khung " + ten + " đứng đặt theo cao độ level + tim " + ten + " (không dò thấy mặt sàn ở 2 đầu khung — sàn mở lỗ / link kết cấu chưa nạp)");
                 foreach (var v in canEke)
                 {
                     var c = v.C;
@@ -600,7 +627,7 @@ namespace HT2.Revit.Lenh
             // 9) báo cáo gọn: cùng loại / cùng lý do một dòng, tiêu đề là phần tử gì, không Id
             var daXong = new HashSet<long>(xong.Select(Compat.Id));
             bool Ok(ViecDung v) => daXong.Contains(Compat.Id(v.C.DaiDien.Id));
-            var daNeu = new HashSet<ViecDung>();
+            var daNeu = new HashSet<ViecDung>(thieuDiemTi);
             var moi = coGia.Where(Ok).SelectMany(v => v.Gia.Where(g => g.Moi != null).Select(g => Tuple.Create(v, g))).ToList();
             foreach (var g in moi.GroupBy(x => x.Item2.Nhan))
             {
@@ -687,6 +714,56 @@ namespace HT2.Revit.Lenh
             BaoBoiDat(doc, bc, boi);
         }
 
+        void BaoXemTruocGiaDung(NguCanh nc, VungGiaDo vung, string ten, IList<MEPCurve> dung,
+            List<ViecDung> viec, HashSet<ViecDung> thieuDiemTi)
+        {
+            var bc = nc.BaoCao;
+            var timType = TimType(nc.Doc);
+            var hoSeNap = new[] { HoKhung(vung), HoEke(vung) }.Where(h => TimHo(nc.Doc, h) == null &&
+                File.Exists(Path.Combine(Path.GetDirectoryName(typeof(DatGiaDo).Assembly.Location) ?? "", "Families", h + ".rfa"))).ToList();
+            var typeKemTheo = new HashSet<string>(MacDinhCua(vung).Dong.Where(d => hoSeNap.Any(h => d.Gia.StartsWith(h + " : ", StringComparison.Ordinal))).Select(d => d.Gia));
+            int soKhung = 0, soEke = 0;
+            foreach (var v in viec)
+            {
+                nc.KiemHuy();
+                int khung = BaoLoai(v, v.DongKhung, v.Tram.Select(t => t.CanKiem).ToList(), "khung");
+                int eke = BaoLoai(v, v.DongEke, v.Eke.Select(e => e.CanKiem).ToList(), "ê ke");
+                soKhung += khung;
+                soEke += eke;
+                foreach (var hong in v.EkeHong)
+                    bc.CanKiem(hong.Value + " chỗ ê ke", hong.Key, v.C.Ong);
+                if (v.KhongLamEke != null) bc.KhongLam(ten + " đứng", v.KhongLamEke, v.C.Ong);
+                if (khung > 0 && v.KhungMacDinh)
+                    bc.CanKiem(ten + " đứng " + v.C.Co, "Bảng thiếu dòng khung cho cỡ này — dự kiến dùng dòng mặc định HT2", v.C.Ong);
+                if (eke > 0 && v.EkeMacDinh)
+                    bc.CanKiem(ten + " đứng " + v.C.Co, "Bảng thiếu dòng ê ke cho cỡ này — dự kiến dùng dòng mặc định HT2", v.C.Ong);
+                if (v.LevelKhongSan > 0)
+                    bc.CanKiem(v.LevelKhongSan + " level thiếu sàn quanh " + ten, "Thông tầng hoặc level tham chiếu — kiểm tra cao độ", v.C.Ong);
+                if (v.EkeNgoaiChon > 0)
+                    bc.CanKiem(v.EkeNgoaiChon + " chỗ ê ke", "Ê ke cần ở đoạn chưa chọn", v.C.Ong);
+                if (v.Tram.Count + v.Eke.Count + v.EkeHong.Count + v.LevelKhongSan + v.EkeNgoaiChon == 0 &&
+                    v.KhongLamEke == null && !thieuDiemTi.Contains(v))
+                    bc.Xong(v.DaCo > 0 || v.GiaTrenTruc > 0 ? "Đã có giá" : "Không cần thêm giá trong phạm vi", v.C.Ong);
+            }
+            bc.GhiThongTin("Dự kiến " + soKhung + " khung · " + soEke + " ê ke. Mô hình chưa thay đổi.");
+            if (soKhung + soEke > 0) _moApDung(nc, dung.Select(e => e.Id).ToList());
+
+            int BaoLoai(ViecDung v, DongGiaDo dong, List<string> canKiem, string loai)
+            {
+                if (canKiem.Count == 0) return 0;
+                if (dong == null || (timType(dong.Gia) == null && !typeKemTheo.Contains(dong.Gia)))
+                {
+                    bc.KhongLam(canKiem.Count + " " + loai, dong == null ? "Bảng giá thiếu dòng cho kích thước này" : "Thiếu type " + dong.Gia, v.C.Ong);
+                    return 0;
+                }
+                string nhan = ten + " đứng " + v.C.Co;
+                bc.Xong(nhan + " · " + canKiem.Count + " " + loai + " dự kiến", v.C.Ong);
+                foreach (var g in canKiem.Where(c => c != null).GroupBy(c => c))
+                    bc.CanKiem(nhan + " · " + g.Count() + " " + loai, g.Key, v.C.Ong);
+                return canKiem.Count;
+            }
+        }
+
         /// <summary>
         /// Đặt giá của MỘT ống đứng (trong SubTransaction của khung GiaoDich): khung sàn trước; ê ke trong SubTransaction RIÊNG — ê ke hỏng (vd anh
         /// chọn family ê ke gắn mặt / gắn tường) chỉ hoàn tác ê ke, giữ khung, ghi lý do.
@@ -756,18 +833,10 @@ namespace HT2.Revit.Lenh
                 v.SanCot.Add(san);
                 if (san >= zLo - 1e-9 && san <= zHi + 1e-9 && c.TrongChon(san, GomSanMm * MM))
                 {
-                    string ck = e1 != null && e2 != null
-                                  ? (Math.Abs(e1.Value - e2.Value) > LechHaiDauMm * MM ? "Mặt sàn 2 đầu khung lệch " + Math.Round(Math.Abs(e1.Value - e2.Value) / MM) + " mm — kê đệm" : null)
-                              : e3 != null && e4 != null
-                                  ? (Math.Abs(e3.Value - e4.Value) > LechHaiDauMm * MM ? "Mặt sàn 2 đầu khung lệch " + Math.Round(Math.Abs(e3.Value - e4.Value) / MM) + " mm — kê đệm" : null)
-                              : "Một đầu khung không tì lên sàn (mép lỗ / mép sàn) — anh xem";
                     var p = c.TamTai(san, out var doan);
-                    var t = new TramDung { SanZ = san, Tam = p, Doan = doan, CanKiem = ck };
-                    if (ChonHuongKhung(khoDo, c, t)) v.SanCot[v.SanCot.Count - 1] = t.SanZ;   // mốc ê ke = mặt tì THẬT của khung
-                    // không phương nào tì đủ → khung bản cũ (cạnh dài, thò 150): 2 đầu theo cạnh dài không cùng thấy sàn thì phải báo (soát 23/11: trước
-                    // báo theo đầu dò phương ngắn — khung về cạnh dài 2 đầu trong lỗ mà im)
-                    else if ((e1 == null || e2 == null) && (t.CanKiem == null || !t.CanKiem.StartsWith("Một đầu", StringComparison.Ordinal)))
-                        t.CanKiem = "Một đầu khung không tì lên sàn (mép lỗ / mép sàn) — anh xem";
+                    var t = new TramDung { SanZ = san, Tam = p, Doan = doan };
+                    if (ChonHuongKhung(khoDo, c, t)) v.SanCot[v.SanCot.Count - 1] = t.SanZ;
+                    else t.KhongTi = true;
                     v.Tram.Add(t);
                 }
                 while (i < tatCa.Count && tatCa[i] > day) i++;
@@ -778,7 +847,7 @@ namespace HT2.Revit.Lenh
             //   (soát 23/11: cảnh thử sàn +4000 dưới level +4500 ra khung thứ 3 lơ lửng);
             // - đọc được kết cấu: có sàn quanh ống ở level (vòng 8 điểm cách tâm nửa khung + 1000 / + 2000, ± 300 — sàn mở lỗ cho ống) → đặt êm;
             //   không có sàn nào quanh (thông tầng, level tham chiếu) → KHÔNG đặt, Cần kiểm theo ống đứng;
-            // - không đọc được kết cấu (link kết cấu chưa nạp — anh chạy thật 23/11): đặt theo level + Cần kiểm
+            // - không đọc được kết cấu: giữ level để tìm ê ke và báo vị trí chưa xác nhận được mặt tì.
             bool docDuocSan = kho != null && kho.SoPhanTu > 0;
             foreach (var z in mucLevel ?? new List<double>())
             {
@@ -792,8 +861,7 @@ namespace HT2.Revit.Lenh
                     continue;
                 }
                 // sàn mở lỗ rộng hơn khung (anh 23/11 "L ngắn nhất giữa 2 kết cấu"): thử VƯƠN thanh tới mép sàn thật (phương ngắn nhất, thò ≤ 1000) —
-                // tì được thì khung đặt TRÊN MẶT KẾT CẤU đó. Không với tới: khung vẫn ở CAO ĐỘ KẾT CẤU quanh ống, không ở cao độ level (anh 23/11
-                // 17:00 "level 00 là cốt hoàn thiện, cốt thật âm xuống — bám theo kết cấu"; bản trước đặt ở level → lơ lửng trên mặt sàn) + Cần kiểm
+                // Tì được thì đặt trên mặt kết cấu. Nếu thiếu điểm tì, giữ cốt kết cấu để dò ê ke và báo đúng vị trí.
                 if (sanVong != null)
                 {
                     double zs = sanVong.Value;
@@ -812,7 +880,6 @@ namespace HT2.Revit.Lenh
                     {
                         MacDinhKhung(c, ts);
                         ts.KhongTi = true;
-                        ts.CanKiem = "Khung đặt theo cao độ kết cấu — 2 đầu thanh chưa tì sàn (lỗ / hộp kỹ thuật rộng hơn 1 m), anh xem";
                         v.Tram.Add(ts);
                     }
                     continue;
@@ -823,10 +890,7 @@ namespace HT2.Revit.Lenh
                 {
                     var t = new TramDung
                     {
-                        SanZ = z, Tam = p, Doan = doan, TheoLevel = true,
-                        CanKiem = docDuocSan ? null
-                                : kho != null && kho.SoLinkChuaNap > 0 ? "Khung đặt theo level — link kết cấu chưa nạp nên chưa đọc được sàn, anh xem chỗ tì"
-                                : "Khung đặt theo level — không thấy sàn nào quanh ống, anh xem chỗ tì",
+                        SanZ = z, Tam = p, Doan = doan, TheoLevel = true, KhongTi = true,
                     };
                     MacDinhKhung(c, t);   // theo level: không có mặt sàn để dò phương ngắn nhất → bản cũ
                     v.Tram.Add(t);

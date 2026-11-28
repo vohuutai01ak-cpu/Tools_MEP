@@ -64,6 +64,8 @@ namespace HT2.Revit.Lenh
 
         /// <summary>Bảng giá CỦA VÙNG đã chạy, anh đã sửa trong hộp thoại (BẢN SAO — bảng của dự án truyền vào giữ nguyên).</summary>
         public BangGiaDo Bang { get; set; }
+
+        public bool XemTruoc { get; set; }
     }
 
     /// <summary>
@@ -368,7 +370,7 @@ namespace HT2.Revit.Lenh
             readonly DockPanel _chan, _ghiNap;
             readonly RadioButton _caView, _tuChon, _ngang, _dungNut;
             readonly TextBlock _camXuc, _phu, _chuNap;
-            readonly Button _nutChay;
+            readonly Button _nutChay, _nutXemTruoc;
             readonly string _tenView;
             readonly int _soDangChon;
             readonly Grid _goc;
@@ -487,8 +489,13 @@ namespace HT2.Revit.Lenh
                 _nutChay = GiaoDien.Nut(this, "Chạy", GiaoDien.KhXong, "NutRuc");
                 _nutChay.Margin = new Thickness(8, 0, 0, 0);
                 ToolTipService.SetShowOnDisabled(_nutChay, true);   // nút khoá vẫn nói vì sao khoá
-                _nutChay.Click += (s, e) => AnToan(Chay);
+                _nutChay.Click += (s, e) => AnToan(() => Chay());
+                _nutXemTruoc = GiaoDien.Nut(this, "Xem trước");
+                _nutXemTruoc.Margin = new Thickness(8, 0, 0, 0);
+                _nutXemTruoc.ToolTip = "Tính khung và ê ke, chưa đặt giá vào mô hình";
+                _nutXemTruoc.Click += (s, e) => AnToan(() => Chay(xemTruoc: true));
                 phai.Children.Add(huy);
+                phai.Children.Add(_nutXemTruoc);
                 phai.Children.Add(_nutChay);
                 DockPanel.SetDock(phai, Dock.Right);
                 _chan.Children.Add(phai);
@@ -536,7 +543,7 @@ namespace HT2.Revit.Lenh
                     var mo = _cur?.DsHang.FirstOrDefault(h => !h.La && (h.ChonGia.IsDropDownOpen || h.Ty.IsDropDownOpen));
                     if (mo != null) { mo.ChonGia.IsDropDownOpen = mo.Ty.IsDropDownOpen = false; return; }
                     if (e.Key == Key.Escape) Close();
-                    else AnToan(Chay);
+                    else AnToan(() => Chay());
                 };
                 // đổi cao (đổi vùng / phần / thêm dòng / dòng báo): ViTriCuaSo.CanGiua giữ GIỮA màn đang có Revit (bản cũ kéo theo vùng làm việc màn
                 // CHÍNH — Revit ở màn rời thì hộp thoại bị đẩy lên sát mép trên, anh báo 23/11)
@@ -1561,6 +1568,8 @@ namespace HT2.Revit.Lenh
                              : "Bảng ổn — sẵn sàng đặt giá";
                 _camXuc.Foreground = !san ? _m.TheoMuc(Muc.KhongLam).chu : kv.SoCanXem > 0 ? _m.TheoMuc(Muc.CanKiem).chu : _m.CauVongNgang;
                 _nutChay.IsEnabled = san;
+                _nutXemTruoc.IsEnabled = san;
+                _nutXemTruoc.Visibility = _dung ? Visibility.Visible : Visibility.Collapsed;
                 _nutChay.ToolTip = san ? "Đặt giá theo bảng. Một lần chạy = một bước Undo. (Enter)" : "Sửa " + kv.SoCanSua + " chỗ đỏ trong bảng trước";
                 VeThe();
                 CapNhatNap(kv);
@@ -1646,7 +1655,7 @@ namespace HT2.Revit.Lenh
             static bool ThongSoHopLe(ThongSo t)
                 => BangKieuNoiSua.DocSo(t.O.Text.Trim(), out var v) && !(t.Ngat ? v <= t.Min : v < t.Min) && v <= t.Max;
 
-            void Chay()
+            void Chay(bool xemTruoc = false)
             {
                 var kv = _cur;
                 foreach (var h in Hien(kv)) { ChuanHoa(h.OTu, false); ChuanHoa(h.ODen, true); ChuanHoa(h.OKhoang, false); }
@@ -1667,6 +1676,7 @@ namespace HT2.Revit.Lenh
                     Vung = kv.Ho.Ma,
                     NhomOng = kv.Ho.Ma == VungGiaDo.OngNuoc ? ChipBat : new List<LoaiGiaDo>(),
                     Bang = Tao(kv),
+                    XemTruoc = xemTruoc,
                 };
                 Close();
             }

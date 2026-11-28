@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using HT2.Core.KhoiLuong;
 using HT2.Revit.Khung;
@@ -16,6 +17,7 @@ namespace HT2.Revit.Lenh
     internal sealed class KetQuaXuatKL
     {
         public string Tep;
+        internal string ExcelExe;
         /// <summary>Các sheet KL đã ghi (nhiều sheet khi một sheet vượt 396 nhóm gộp).</summary>
         public readonly List<string> Sheets = new List<string>();
         public string Sheet => string.Join(", ", Sheets);
@@ -78,30 +80,65 @@ namespace HT2.Revit.Lenh
             return string.IsNullOrEmpty(d.U) ? "CẦN KIỂM: " + d.CanKiem : d.U + " | CẦN KIỂM: " + d.CanKiem;
         }
 
-        public static KetQuaXuatKL Xuat(IList<MucKL> muc, string tepMau, string tepRa, string tenSheet, Action<string> bao)
+        internal static readonly (string Cot, string Nhan, bool AnMacDinh)[] CotHienThi =
+        {
+            ("A", "STT", false), ("B", "Mã", true), ("C", "Diễn giải", false),
+            ("D", "W", false), ("E", "H", false), ("F", "W′", false), ("G", "H′", false),
+            ("H", "W″", false), ("I", "H″", false), ("J", "L", false), ("K", "R/Ø", false),
+            ("L", "E / góc", false), ("M", "Đơn vị", false), ("N", "Số lượng", false),
+            ("O", "Diện tích", true), ("P", "Độ dày tôn", false), ("Q", "Kiểu mối ghép", false),
+            ("R", "Lớp bọc / Phụ kiện", true), ("S", "Ghi chú", false), ("T", "Kiểu lệch", true),
+            ("U", "Ghi chú tay / Cần kiểm", true), ("V", "Tim lệch", true),
+        };
+
+        internal static HashSet<string> DocCotAn(string giaTri)
+            => new HashSet<string>(giaTri == null
+                ? CotHienThi.Where(c => c.AnMacDinh).Select(c => c.Cot)
+                : giaTri.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
+
+        public static KetQuaXuatKL Xuat(IList<MucKL> muc, string tepMau, string tepRa, string tenSheet, Action<int, string> bao, string cotExcelAn = null, bool themSheet = false)
         {
             if (!File.Exists(tepMau)) throw new FileNotFoundException("Không thấy tệp mẫu", tepMau);
             if (Type.GetTypeFromProgID("Excel.Application") == null) throw new InvalidOperationException("Máy chưa cài Microsoft Excel.");
             var thuMuc = Path.GetDirectoryName(Path.GetFullPath(tepRa)) ?? throw new IOException("Đường dẫn xuất không hợp lệ: " + tepRa);
             var tam = Path.Combine(thuMuc, "~HT2_" + Guid.NewGuid().ToString("N").Substring(0, 8) + Path.GetExtension(tepRa));
-            bao?.Invoke("Chép tệp mẫu…");
+            if (themSheet && (!string.Equals(Path.GetFullPath(tepMau), Path.GetFullPath(tepRa), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(Path.GetExtension(tepRa), ".xlsm", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("Chọn file .xlsm có sẵn để thêm sheet.");
+            bao?.Invoke(5, "Chép tệp mẫu…");
+            byte[] bamGoc = null;
             // đọc CHUNG (tệp KL tổng có thể đang mở trong Excel của anh — chỉ đọc bản đã lưu, không khoá, không ghi)
             using (var vao = new FileStream(tepMau, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var ra = new FileStream(tam, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (themSheet)
+                {
+                    using (var sha = SHA256.Create()) bamGoc = sha.ComputeHash(vao);
+                    vao.Position = 0;
+                }
                 vao.CopyTo(ra);
+            }
             File.SetAttributes(tam, FileAttributes.Normal);
             var kq = new KetQuaXuatKL { Tep = tepRa };
             bool xong = false;
             try
             {
-                GhiVaoTep(muc, tam, tenSheet, bao, kq);
+                                GhiVaoTep(muc, tam, tenSheet, bao, kq, cotExcelAn, themSheet);
+                bao?.Invoke(96, themSheet ? "Đang sao lưu và cập nhật workbook…" : "Đang chốt tệp Excel…");
+                if (themSheet)
+                {
+                    if (!kq.Dat)
+                        throw new InvalidOperationException("Kiểm tra sheet mới chưa khớp. " + string.Join(" | ", kq.Lech.Take(3)));
+                    ThemSheetVaoTep(tam, tepRa, bamGoc, kq);
+                }
+                else ThayTep(tam, tepRa, kq);
                 xong = true;
             }
             finally
             {
                 if (!xong) XoaTam(tam);
             }
-            ThayTep(tam, tepRa, kq);
+
             return kq;
         }
 
@@ -150,14 +187,43 @@ namespace HT2.Revit.Lenh
             }
         }
 
-        static void GhiVaoTep(IList<MucKL> muc, string tep, string tenSheet, Action<string> bao, KetQuaXuatKL kq)
+        static void ThemSheetVaoTep(string tam, string dich, byte[] bamGoc, KetQuaXuatKL kq)
+        {
+            var thuSaoLuu = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dich)), "SAO_LUU");
+            Directory.CreateDirectory(thuSaoLuu);
+            string ten = Path.GetFileNameWithoutExtension(dich);
+            var banCu = Path.Combine(thuSaoLuu, ten + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmssfff", CultureInfo.InvariantCulture) + ".xlsm");
+            // Giữ tay đọc có quyền chia sẻ xóa đến lúc đổi tệp, để chặn ghi đồng thời.
+            using (var vao = new FileStream(dich, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var sha = SHA256.Create())
+            {
+                if (!sha.ComputeHash(vao).SequenceEqual(bamGoc))
+                    throw new IOException("File Excel đã thay đổi trong lúc xuất. Xuất lại để giữ bản mới nhất.");
+                File.Replace(tam, dich, banCu, true);
+            }
+            kq.GhiChu.Add("đã sao lưu file trước khi thêm sheet trong SAO_LUU");
+        }
+
+        internal static void MoTepDaXuat(KetQuaXuatKL kq)
+        {
+            if (!File.Exists(kq.ExcelExe))
+                throw new InvalidOperationException("Không tìm thấy chương trình Microsoft Excel.");
+            // Dùng đúng Excel vừa ghi tệp và mở một tiến trình riêng với đường dẫn đích.
+            var start = new ProcessStartInfo(kq.ExcelExe, "/x \"" + Path.GetFullPath(kq.Tep) + "\"")
+            {
+                UseShellExecute = false,
+            };
+            using (var excel = Process.Start(start)) { }
+        }
+
+        static void GhiVaoTep(IList<MucKL> muc, string tep, string tenSheet, Action<int, string> bao, KetQuaXuatKL kq, string cotExcelAn, bool themSheet)
         {
             var rac = new List<object>();
             object app = null, wb = null;
             int pid = 0;
             try
             {
-                bao?.Invoke("Mở Excel ẩn…");
+                bao?.Invoke(12, "Mở Excel ẩn…");
                 app = Activator.CreateInstance(Type.GetTypeFromProgID("Excel.Application"));
                 rac.Add(app);
                 pid = PidExcel(app);
@@ -172,7 +238,7 @@ namespace HT2.Revit.Lenh
                 string tenWb = (string)Get(wb, "Name");
 
                 // ---- sheet khuôn SẠCH + sheet giữ ----
-                bao?.Invoke("Chọn sheet khuôn…");
+                bao?.Invoke(24, "Chọn sheet khuôn…");
                 var sheets = Lay(wb, "Worksheets", rac);
                 int n = Convert.ToInt32(Get(sheets, "Count"), CultureInfo.InvariantCulture);
                 object tong = null;
@@ -185,40 +251,51 @@ namespace HT2.Revit.Lenh
                     tatCa.Add(ws);
                     string code = Convert.ToString(Get(ws, "CodeName"), CultureInfo.InvariantCulture);
                     if (code == "Sheet1") tong = ws;
-                    if (code == "Sheet1" || code == "Sheet3") tenGiu.Add(Convert.ToString(Get(ws, "Name"), CultureInfo.InvariantCulture));
-                    if (!LaSheetKL(ws, rac, out int tc)) continue;
+                    if (themSheet || code == "Sheet1" || code == "Sheet3") tenGiu.Add(Convert.ToString(Get(ws, "Name"), CultureInfo.InvariantCulture));
+                    if (!LaSheetKL(ws, rac, out int tc) || !CoDongChanTrong(ws, tc, rac)) continue;
                     ungVien.Add((ws, tc, AnBOR(ws, rac), Convert.ToString(Get(ws, "Name"), CultureInfo.InvariantCulture)));
                 }
                 if (tong == null) throw new InvalidOperationException("Tệp mẫu không có sheet TỔNG DỰ ÁN (CodeName Sheet1).");
-                object khuon = null;
-                var boQua = new List<string>();
-                foreach (var u in ungVien.OrderByDescending(u => u.anBOR).ThenBy(u => u.tc))
+                var theoUuTien = ungVien.OrderByDescending(u => u.anBOR).ThenBy(u => u.tc).ToArray();
+                if (theoUuTien.Length == 0)
+                    throw new InvalidOperationException("Tệp mẫu thiếu sheet tuyến đúng khuôn, công thức tiêu đề hoặc dòng xám trước Tổng cộng.");
+                int iKhuon = Array.FindIndex(theoUuTien, u => LoiLuatTo(u.ws, rac, u.tc) == null);
+                var goc = theoUuTien[iKhuon >= 0 ? iKhuon : 0];
+                var khuon = goc.ws;
+                if (themSheet)
                 {
-                    var loi = LoiLuatTo(u.ws, rac, u.tc);
-                    if (loi == null) { khuon = u.ws; break; }
-                    if (boQua.Count < 3) boQua.Add(u.ten + " (" + loi + ")");
+                    // Chỉ sửa bản sao của sheet tuyến. Các sheet hiện có giữ nguyên.
+                    Goi(khuon, "Copy", null, Missing.Value, tatCa[tatCa.Count - 1]);
+                    khuon = Lay(app, "ActiveSheet", rac);
                 }
-                if (khuon == null)
-                    throw new InvalidOperationException(ungVien.Count == 0
-                        ? "Tệp mẫu không có sheet tuyến đúng khuôn (A1 \"KHU VỰC DỮ LIỆU GỐC\", T3 \"Kiểu lệch (macro ghi)\", C5 công thức LET)."
-                        : "Tệp mẫu không có sheet tuyến nào có luật tô SẠCH (mỗi luật một vùng, không #REF) để làm khuôn: " + string.Join("; ", boQua) + ".");
-
-                // ---- bỏ các sheet KL / phụ cũ (giữ TỔNG DỰ ÁN, ĐK BỐC KL và sheet khuôn) ----
-                bao?.Invoke("Dọn bản xuất…");
-                foreach (var ws in tatCa)
+                if (iKhuon < 0)
                 {
-                    string code = Convert.ToString(Get(ws, "CodeName"), CultureInfo.InvariantCulture);
-                    if (ws == khuon || code == "Sheet1" || code == "Sheet3") continue;
-                    Dat(ws, "Visible", -1);
-                    Goi(ws, "Delete", null);
+                    bao?.Invoke(31, "Dọn quy tắc tô lỗi trên bản xuất…");
+                    var daDon = LoiLuatTo(khuon, rac, goc.tc, donLoi: true);
+                    if (LoiLuatTo(khuon, rac, goc.tc) != null)
+                        throw new InvalidOperationException("Không dọn được quy tắc tô lỗi của sheet " + goc.ten + ".");
+                    kq.GhiChu.Add("đã dọn quy tắc tô lỗi trên bản xuất (" + daDon + ")");
+                }
+
+                bao?.Invoke(38, "Dọn bản xuất…");
+                if (!themSheet)
+                {
+                    foreach (var ws in tatCa)
+                    {
+                        string code = Convert.ToString(Get(ws, "CodeName"), CultureInfo.InvariantCulture);
+                        if (ws == khuon || code == "Sheet1" || code == "Sheet3") continue;
+                        Dat(ws, "Visible", -1);
+                        Goi(ws, "Delete", null);
+                    }
                 }
                 Dat(khuon, "Visible", -1);
 
                 // ---- dọn dữ liệu cũ của khuôn ----
                 int tcCu = TimTongCong(khuon, rac);
-                if (tcCu < 8) throw new InvalidOperationException("Sheet khuôn không có dòng \"Tổng cộng\" ở cột B (hoặc quá ít dòng).");
-                if (Convert.ToInt32(Get(Lay(Lay(khuon, "Range", rac, "B" + (tcCu - 1)), "Interior", rac), "Color"), CultureInfo.InvariantCulture) != Xam)
-                    throw new InvalidOperationException("Sheet khuôn thiếu dòng xám ngay trên \"Tổng cộng\".");
+                if (!CoDongChanTrong(khuon, tcCu, rac))
+                    throw new InvalidOperationException("Mẫu thiếu dòng trống ngay trước Tổng cộng.");
+                var chan = Lay(khuon, "Range", rac, "A" + (tcCu - 1) + ":V" + (tcCu - 1));
+                Dat(Lay(chan, "Interior", rac), "Color", Xam);
                 // luật tô ÁP VÀO TỪNG Ô của khuôn (hàng tiêu đề 5 + hàng dữ liệu 6) — đọc lại so từng ô bản xuất với mẫu này
                 var mau5 = LuatTaiHang(khuon, 5, rac);
                 var mau6 = LuatTaiHang(khuon, 6, rac);
@@ -270,28 +347,49 @@ namespace HT2.Revit.Lenh
                 // ---- ghi từng sheet ----
                 for (int k = 0; k < phan.Count; k++)
                 {
-                    bao?.Invoke("Ghi sheet " + tenCac[k] + "…");
+                    bao?.Invoke(48 + 22 * k / phan.Count, "Ghi sheet " + tenCac[k] + " (" + (k + 1) + "/" + phan.Count + ")…");
                     GhiSheet(dsWs[k], phan[k], rac);
                     kq.Sheets.Add(tenCac[k]);
                 }
                 kq.SoDong = phan.Sum(p => p.Count(h => !h.LaTieuDe));
 
                 // ---- tính lại + macro tổng hợp ----
-                bao?.Invoke("Tính lại + tổng hợp…");
+                bao?.Invoke(72, "Tính lại + tổng hợp…");
                 Dat(app, "Calculation", TinhTuDong);
                 Goi(app, "CalculateFull", null);
-                ChayMacro(app, tenWb, "GonDongTongHop", null, kq);
+                if (!themSheet) ChayMacro(app, tenWb, "GonDongTongHop", null, kq);
                 foreach (var ws in dsWs) ChayMacro(app, tenWb, "DanDongSheet", ws, kq);
-                Dat(tong, "EnableCalculation", true);
-                Goi(tong, "Calculate", null);
+                if (!themSheet)
+                {
+                    Dat(tong, "EnableCalculation", true);
+                    Goi(tong, "Calculate", null);
+                }
 
                 // ---- đọc lại ----
-                bao?.Invoke("Đọc lại để soát…");
-                for (int k = 0; k < phan.Count; k++) DocLai(dsWs[k], tenCac[k], phan[k], rac, kq, mau5, mau6, trong);
-                kq.KiemTong = Convert.ToString(Get(Lay(tong, "Range", rac, "K4"), "Text"), CultureInfo.InvariantCulture);
-                if (!(kq.KiemTong ?? "").TrimStart().StartsWith("✔", StringComparison.Ordinal)) kq.Lech.Add("TỔNG DỰ ÁN K4: " + kq.KiemTong);
-                bao?.Invoke("Lưu…");
+                bao?.Invoke(84, "Đọc lại để soát…");
+                var an = DocCotAn(cotExcelAn);
+                for (int k = 0; k < phan.Count; k++)
+                {
+                    var ws = dsWs[k];
+                    DocLai(ws, tenCac[k], phan[k], rac, kq, mau5, mau6, trong);
+                    ApCotHienThi(ws, an, cotExcelAn != null, rac);
+                }
+                if (!themSheet)
+                {
+                    kq.KiemTong = Convert.ToString(Get(Lay(tong, "Range", rac, "K4"), "Text"), CultureInfo.InvariantCulture);
+                    if (!(kq.KiemTong ?? "").TrimStart().StartsWith("✔", StringComparison.Ordinal)) kq.Lech.Add("TỔNG DỰ ÁN K4: " + kq.KiemTong);
+                }
+                bao?.Invoke(92, "Lưu…");
                 Goi(wb, "Save", null);
+                try
+                {
+                    var thuMucExcel = Convert.ToString(Get(app, "Path"), CultureInfo.InvariantCulture);
+                    if (!string.IsNullOrWhiteSpace(thuMucExcel)) kq.ExcelExe = Path.Combine(thuMucExcel, "EXCEL.EXE");
+                }
+                catch (Exception ex) when (ex is COMException || ex is TargetInvocationException)
+                {
+                    NhatKy.Loi("Bốc KL: lấy đường dẫn Excel", ex);
+                }
             }
             finally
             {
@@ -305,6 +403,20 @@ namespace HT2.Revit.Lenh
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
                 DietNeuCon(pid);
+            }
+        }
+
+        static void ApCotHienThi(object ws, HashSet<string> an, bool tuyChon, List<object> rac)
+        {
+            // Chỉ đổi cách hiện sau khi chạy macro và soát nguyên khuôn cột.
+            if (!tuyChon) return;
+            foreach (var c in CotHienThi)
+            {
+                var cot = Lay(ws, "Range", rac, c.Cot + ":" + c.Cot);
+                bool laAn = an.Contains(c.Cot);
+                Dat(cot, "EntireColumn.Hidden", laAn);
+                if (!laAn && Get(cot, "ColumnWidth") is double rong && rong < 3)
+                    Dat(cot, "ColumnWidth", 18);
             }
         }
 
@@ -565,6 +677,10 @@ namespace HT2.Revit.Lenh
             return tc > 0;
         }
 
+        static bool CoDongChanTrong(object ws, int tc, List<object> rac)
+            => tc >= 8 && new[] { "B", "N" }.All(cot =>
+                string.IsNullOrWhiteSpace(Convert.ToString(Get(Lay(ws, "Range", rac, cot + (tc - 1)), "Value2"), CultureInfo.InvariantCulture)));
+
         static bool AnBOR(object ws, List<object> rac)
             => new[] { "B1", "O1", "R1" }.All(o => Get(Lay(ws, "Range", rac, o), "EntireColumn.Hidden") is bool an && an);
 
@@ -573,16 +689,17 @@ namespace HT2.Revit.Lenh
         /// BOX) hoặc công thức #REF → mô tả lỗi; sạch → null. Luật nhiều vùng mà MỖI vùng phủ trọn chiều cao (Excel tự gộp 2 luật cùng công thức
         /// cột Y + AN) là bình thường.
         /// </summary>
-        static string LoiLuatTo(object ws, List<object> rac, int tc)
+        static string LoiLuatTo(object ws, List<object> rac, int tc, bool donLoi = false)
         {
             try
             {
                 var fcs = Lay(Lay(ws, "Cells", rac), "FormatConditions", rac);
                 int n = Convert.ToInt32(Get(fcs, "Count"), CultureInfo.InvariantCulture);
                 int vun = 0, refLoi = 0;
-                for (int i = 1; i <= n; i++)
+                for (int i = n; i >= 1; i--)
                 {
                     var fc = PhanTu(fcs, i, rac);
+                    bool laVun = false;
                     var areas = Lay(Lay(fc, "AppliesTo", rac), "Areas", rac);
                     int soVung = Convert.ToInt32(Get(areas, "Count"), CultureInfo.InvariantCulture);
                     for (int k = 1; k <= soVung; k++)
@@ -591,12 +708,15 @@ namespace HT2.Revit.Lenh
                         int r1 = Convert.ToInt32(Get(vg, "Row"), CultureInfo.InvariantCulture);
                         int r2 = r1 + Convert.ToInt32(Get(Lay(vg, "Rows", rac), "Count"), CultureInfo.InvariantCulture) - 1;
                         if (r2 <= 6 || r1 > tc - 1) continue;          // luật của hàng tiêu đề (≤ 6, vd T5:V5 của sheet chuẩn) / dưới bảng
-                        if (r1 > 6 || r2 < tc - 2) { vun++; break; }   // chạm vùng dữ liệu mà không phủ trọn → vụn
+                        if (r1 > 6 || r2 < tc - 2) { laVun = true; break; }   // chạm vùng dữ liệu mà không phủ trọn → vụn
                     }
                     string f1 = null;
                     try { f1 = Convert.ToString(Get(fc, "Formula1"), CultureInfo.InvariantCulture); }
                     catch (Exception ex) when (ex is COMException || ex is TargetInvocationException) { /* luật không có công thức (thanh dữ liệu…) */ }
-                    if (f1 != null && f1.IndexOf("#REF", StringComparison.OrdinalIgnoreCase) >= 0) refLoi++;
+                    bool loiRef = f1 != null && f1.IndexOf("#REF", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (laVun) vun++;
+                    if (loiRef) refLoi++;
+                    if (donLoi && (laVun || loiRef)) Goi(fc, "Delete", null);
                 }
                 if (vun == 0 && refLoi == 0) return null;
                 return (vun > 0 ? vun + " luật vụn nhiều vùng" : "") + (vun > 0 && refLoi > 0 ? ", " : "") + (refLoi > 0 ? refLoi + " luật #REF" : "");

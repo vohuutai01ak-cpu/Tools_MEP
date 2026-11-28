@@ -77,6 +77,7 @@ namespace HT2.Core.KhoiLuong
         public string LopBoc { get; set; }
         public string TenHe { get; set; }
         public string VietTatHe { get; set; }
+        public string VietTatLoaiHe { get; set; }
         /// <summary>Thiết bị: tên ghi tiêu đề mục (Mark / tên).</summary>
         public string TenThietBi { get; set; }
         /// <summary>Ống: hình + cỡ Revit (Width / Height / Diameter).</summary>

@@ -65,6 +65,7 @@ namespace HT2.Core.KhoiLuong
             public double DienTichGoc;
             public readonly List<DongKL> Dong = new List<DongKL>();
             public readonly List<KhoiKL> Khoi = new List<KhoiKL>();
+            public readonly HashSet<long> IdTuyen = new HashSet<long>();
             public readonly Dictionary<string, DongKL> G3 = new Dictionary<string, DongKL>(StringComparer.Ordinal);
             /// <summary>Số ống tròn cứng cắm thẳng miệng gió (không ống mềm) — báo ở thông tin mục.</summary>
             public int TronVaoMieng;
@@ -128,6 +129,7 @@ namespace HT2.Core.KhoiLuong
                     var muc = new MucKL { Khoa = p.Khoa };
                     muc.Dong.AddRange(p.Dong);
                     muc.Khoi.AddRange(p.Khoi);
+                    muc.IdTuyen.AddRange(p.IdTuyen);
                     // dòng gom cuối mục: nối ống tròn – ống mềm (theo Ø) rồi G3 cùng cỡ (anh: Đơn 17 r171–172)
                     var mem = p.Mem.Values.OrderByDescending(d => d.K).ToList();
                     // G3 gom theo Ø VÀ lớp bọc (soát 23/11: trước đây cả dòng lấy R của spud gặp đầu tiên)
@@ -301,7 +303,7 @@ namespace HT2.Core.KhoiLuong
             // thiết bị: ứng viên riêng — cổ thiết bị tính qua các phần tử đi xuyên (nối mềm / van / bích) tới hết phụ kiện đầu tiên (côn mở sau
             // miệng AHU vẫn thắng — soát 23/11 #15: trước đây chỉ tính phần tử nối NGAY vào thiết bị, chèn nối mềm là đảo gốc)
             CongKL tb = null;
-            double tbDt = -1;
+            double tbDt = -1, tbDtNgay = -1;
             foreach (var n in mang)
             {
                 if (n.Loai == LoaiNutKL.Nap) continue;
@@ -322,8 +324,9 @@ namespace HT2.Core.KhoiLuong
                         if (o.Loai == LoaiNutKL.ThietBi)
                         {
                             // hộp cuối nhánh (VAV / FCU…) giữ cách tính cũ (chỉ phần tử nối ngay vào hộp): VAV → nối mềm → côn → trục hở vẫn để đầu hở thắng
-                            double d = Math.Round((LaHopCuoiNhanh(o) ? Math.Max(c.DienTich, n.Cong.Where(k => !k.LaThan).Max(k => k.DienTich)) : CoThietBi(c)) / 100);
-                            if (d > tbDt || d == tbDt && SoToaDo(c, tb) < 0) { tb = c; tbDt = d; }
+                            double dNgay = Math.Round(Math.Max(c.DienTich, n.Cong.Where(k => !k.LaThan).Max(k => k.DienTich)) / 100);
+                            double d = LaHopCuoiNhanh(o) ? dNgay : Math.Round(CoThietBi(c) / 100);
+                            if (d > tbDt || d == tbDt && SoToaDo(c, tb) < 0) { tb = c; tbDt = d; tbDtNgay = dNgay; }
                             continue;
                         }
                         if (bich) continue;
@@ -344,7 +347,18 @@ namespace HT2.Core.KhoiLuong
             {
                 // thiết bị làm gốc trừ khi đầu hở lớn nhất RÕ lớn hơn (> 1,5 lần): VAV / FCU cuối nhánh (cổ Ø250 so trục 1400x600 hở ra ngoài view)
                 // không đảo cả mạng nhỏ → lớn (soát 23/11); quạt / thiết bị cỡ ngang ống đầu (thử thật T7: Ø315 so 400x200) vẫn là gốc
-                if (tot == null || totLop != 1 || Math.Round(totDt / 100) <= tbDt * HeSoDauHoThang) { lop = 0; return tb; }
+                if (tot == null || totLop != 1 || Math.Round(totDt / 100) <= tbDt * HeSoDauHoThang)
+                {
+                    // thiết bị thắng NHỜ tính cổ xuyên nối mềm / bích tới côn (cách tính phần tử nối ngay thì đầu hở thắng): AHU / PAU / quạt là đúng,
+                    // thiết bị tên lạ có thể là hộp cuối nhánh đặt tên khác ("SB-2.05", họ Single Duct Terminal) → cả mục đi ngược, côn ghi "côn mở" —
+                    // không đổi gốc nhưng Cần kiểm dòng đầu mục, không lặng lẽ (soát 23/11 chiều #3)
+                    var tbi = tb.Doi.Chu;
+                    if (tot != null && totLop == 1 && Math.Round(totDt / 100) > tbDtNgay * HeSoDauHoThang && !LaHopCuoiNhanh(tbi) && !LaThietBiNguon(tbi))
+                        canKiemGoc = "Gốc lấy thiết bị " + (string.IsNullOrWhiteSpace(tbi.TenThietBi) ? tbi.Id.ToString(CultureInfo.InvariantCulture) : tbi.TenThietBi)
+                                     + " (cổ tính qua nối mềm / bích tới côn) thay đầu hở " + TenCo(tot) + " — hộp cuối nhánh thì anh xem chiều";
+                    lop = 0;
+                    return tb;
+                }
                 var thietBi = tb.Doi.Chu;
                 _kq.ThongTin.Add("Gốc mạng lấy ĐẦU HỞ " + TenCo(tot) + " (lớn hơn cổ thiết bị " + (thietBi.TenThietBi ?? "") + " " + TenCo(tb) + " — thiết bị cuối nhánh)");
                 // thiết bị KHÔNG giống hộp cuối nhánh (AHU → đoạn ống → côn mở…): không đảo lặng lẽ — Cần kiểm dòng đầu mục (soát 23/11 #15)
@@ -392,6 +406,18 @@ namespace HT2.Core.KhoiLuong
             return s.Contains("vav") || s.Contains("cav") || s.Contains("fcu") || s.Contains("fan coil");
         }
 
+        static readonly string[] TienToNguon = { "ahu", "pau", "mau", "doas", "rtu", "hrv", "erv", "fan", "quạt" };
+
+        /// <summary>
+        /// Thiết bị ĐẦU NGUỒN (AHU / PAU / MAU / DOAS / RTU / HRV / ERV / quạt…) theo tên / họ / kiểu — so ĐẦU từng chữ ("AHU1.1.1", "Inline Fan";
+        /// không bắt "server"). Chỉ để khỏi Cần kiểm thừa khi thiết bị thắng đầu hở nhờ cổ tính xuyên nối mềm / bích — KHÔNG đổi gốc.
+        /// </summary>
+        static bool LaThietBiNguon(NutKL tb)
+        {
+            string s = ((tb.TenThietBi ?? "") + " " + (tb.Ho ?? "") + " " + (tb.Kieu ?? "")).ToLowerInvariant();
+            return RxTachTu.Split(s).Any(t => t.Length > 0 && TienToNguon.Any(p => t.StartsWith(p, StringComparison.Ordinal)));
+        }
+
         static int SoToaDo(CongKL a, CongKL b)
         {
             if (b == null) return -1;
@@ -437,9 +463,10 @@ namespace HT2.Core.KhoiLuong
                 }
                 if (!_daDi.Add(cur))
                 {
-                    if (dong.Count > 0) dong[dong.Count - 1].ThemCanKiem("Mạng khép vòng tại đây — anh xem");
+                    BaoKhepVong(cur, dong, pm);
                     break;
                 }
+                pm.IdTuyen.Add(cur.Id);
                 var ra = ChonRa(cur, v, cho, s);
                 DongCua(cur, v, ra, dong, cho, pm);
                 if (ra != null && v != null) s += v.Goc.Cach(ra.Goc);
@@ -456,7 +483,14 @@ namespace HT2.Core.KhoiLuong
                 }
                 if (_daDi.Contains(next))
                 {
-                    if (dong.Count > 0) dong[dong.Count - 1].ThemCanKiem("Mạng khép vòng tại đây — anh xem");
+                    // rời qua cổ ẢO sang phần đã đi (mạch vòng): vẫn đếm miệng phía này (G1 / G3) trước khi dừng — mỗi ống cổ chỉ đi một lần, nhánh chờ
+                    // phía bên kia bị bỏ vì cổ đã đi → không đếm đôi (soát 23/11 chiều #2: trước đây thiếu G3 / G1 phía thứ hai)
+                    if (ra.Ao)
+                    {
+                        var g1 = G1Ao(ra, next, pm);
+                        if (g1 != null) dong.Add(g1);
+                    }
+                    BaoKhepVong(cur, dong, pm);
                     break;
                 }
                 // cổ nhánh ảo: rời phần tử này sang mặt ống khác (không tap) → G1 L200 giữa 2 dòng (cổ tròn → gom G3)
@@ -513,6 +547,24 @@ namespace HT2.Core.KhoiLuong
         }
 
         static string TenCo(CongKL c) => c.Hinh == HinhCong.Tron ? "Ø" + MoTaKL.So(c.DuongKinhMm) : MoTaKL.So(c.RongMm) + "x" + MoTaKL.So(c.CaoMm);
+
+        /// <summary>
+        /// Báo MẠCH VÒNG, không bao giờ lặng lẽ: tuyến có dòng → Cần kiểm dòng cuối; tuyến không ra dòng nào (cổ tròn ngắn tính trong G3, chỉ phụ kiện
+        /// ống…) → Cần kiểm dòng G3 gom chứa <paramref name="n"/> (U của dòng gom bị ghi lại ở cuối mục, Cần kiểm giữ); không có → thông tin chung
+        /// (soát 23/11 chiều #2: trước đây dong rỗng thì mất cảnh báo).
+        /// </summary>
+        void BaoKhepVong(NutKL n, List<DongKL> dong, PhanMuc pm)
+        {
+            if (dong.Count > 0)
+            {
+                dong[dong.Count - 1].ThemCanKiem("Mạng khép vòng tại đây — anh xem");
+                return;
+            }
+            string id = n.Id.ToString(CultureInfo.InvariantCulture);
+            var g3 = pm.G3.Values.FirstOrDefault(d => d.Ids.Contains(n.Id));
+            if (g3 != null) g3.ThemCanKiem("Mạng khép vòng tại cổ tròn " + id + " — anh xem");
+            else _kq.ThongTin.Add("Mạng khép vòng tại phần tử " + id + " (không ra dòng riêng) — anh xem");
+        }
 
         /// <summary>
         /// Dải ống thẳng chứa <paramref name="n"/> (nối đầu – đầu qua mặt bích, cùng cỡ, thẳng hàng, chưa đi): có đầu CỤT (bịt, hoặc hở trong phạm vi)
@@ -780,10 +832,13 @@ namespace HT2.Core.KhoiLuong
             double lGot = aoDs.Count > 0 ? L - tru : L;
             var dongGot = dong.Count > 0 ? dong[dong.Count - 1] : null;
             var truoc = v?.Doi?.Chu;
-            bool tuGot = dongGot != null && dongGot.Ma == "G1" && (
+            // chỉ khi vào đoạn ống qua ĐẦU CUỐI của chính nó (tap xuôi, nhánh tê, cổ ảo): vào qua THÂN là đang ở ống chủ (cổ ảo / tap đi ngược vào
+            // ống chủ ≤ 160 đứng trước VCD) — ống chủ không phải đoạn giữa gót và van, vẫn ra dòng (soát 23/11 chiều #1: trước đây vế "v.Ao" nhận cả
+            // đầu nối ảo trên thân ống chủ → mất dòng ống chủ, G1 ghi "bỏ đoạn ống" lặng lẽ)
+            bool tuGot = v != null && !v.LaThan && dongGot != null && dongGot.Ma == "G1" && (
                 truoc != null && dongGot.Ids.Contains(truoc.Id)
                     && (truoc.Loai == LoaiNutKL.Tap || (truoc.Loai == LoaiNutKL.Te || truoc.Loai == LoaiNutKL.Thap) && LaNhanhTe(truoc, v.Doi))
-                || v != null && v.Ao && dongGot.Ids.Contains(n.Id));
+                || v.Ao && dongGot.Ids.Contains(n.Id));
             if (tuGot && sauOng != null && sauOng.Loai == LoaiNutKL.PhuKienOng && LaVanGio(sauOng) && lGot <= DoanGotVanToiDaMm)
             {
                 dongGot.Them(n.Id);

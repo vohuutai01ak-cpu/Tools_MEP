@@ -237,18 +237,18 @@ namespace HT2.Revit.Khung
         /// Vùng 44 px trên cùng kéo được cửa sổ (WindowChrome).
         /// </summary>
         public static Grid DauCucQuang(Window w, BangMau m, ImageSource anh, string khThay, string ten, bool coThuNho,
-                                       out TextBlock oTen, out TextBlock oPhu, out TextBlock oCamXuc, out Border oAnh)
+                                       out TextBlock oTen, out TextBlock oPhu, out TextBlock oCamXuc, out Border oAnh, bool gon = false)
         {
             var g = new Grid { Background = m.NenCucQuang, ClipToBounds = true };
             g.Children.Add(CucQuang(m));
-            var noi = new Grid { Margin = new Thickness(22, 16, 12, 16) };
+            var noi = new Grid { Margin = gon ? new Thickness(18, 5, 12, 5) : new Thickness(22, 16, 12, 16) };
             noi.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             noi.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             noi.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             oAnh = new Border
             {
-                Width = 54, Height = 54, CornerRadius = new CornerRadius(16), Margin = new Thickness(0, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center,
+                Width = gon ? 34 : 54, Height = gon ? 34 : 54, CornerRadius = new CornerRadius(gon ? 9 : 16), Margin = new Thickness(0, 0, gon ? 10 : 16, 0), VerticalAlignment = VerticalAlignment.Center,
                 Background = new SolidColorBrush(m.Toi ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(190, 255, 255, 255)),
                 BorderBrush = new SolidColorBrush(m.Toi ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(255, 255, 255, 255)), BorderThickness = new Thickness(1),
                 Effect = new DropShadowEffect { Color = m.CHong, BlurRadius = 16, ShadowDepth = 3, Direction = 270, Opacity = m.Toi ? 0.25 : 0.18 },
@@ -259,10 +259,34 @@ namespace HT2.Revit.Khung
             oPhu = Chu("", 12, m.ChuPhu);
             oPhu.Margin = new Thickness(0, 2, 0, 0);
             oCamXuc = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = m.CauVongNgang, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
-            cot.Children.Add(oTen); cot.Children.Add(oPhu); cot.Children.Add(oCamXuc);
+            if (gon)
+            {
+                if (oAnh.Child is Image icon) icon.Width = icon.Height = 25;
+                oTen.FontSize = 16;
+                oTen.VerticalAlignment = VerticalAlignment.Center;
+                oPhu.Margin = new Thickness(12, 0, 0, 0);
+                oPhu.TextWrapping = TextWrapping.NoWrap;
+                oPhu.TextTrimming = TextTrimming.CharacterEllipsis;
+                oPhu.VerticalAlignment = VerticalAlignment.Center;
+                oCamXuc.FontSize = 12;
+                oCamXuc.Margin = new Thickness(0, 1, 0, 0);
+                oCamXuc.TextWrapping = TextWrapping.NoWrap;
+                oCamXuc.TextTrimming = TextTrimming.CharacterEllipsis;
+                var tren = new DockPanel();
+                DockPanel.SetDock(oTen, Dock.Left);
+                tren.Children.Add(oTen);
+                tren.Children.Add(oPhu);
+                cot.Children.Add(tren);
+            }
+            else
+            {
+                cot.Children.Add(oTen);
+                cot.Children.Add(oPhu);
+            }
+            cot.Children.Add(oCamXuc);
             Grid.SetColumn(cot, 1);
 
-            var nut = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, -6, 0, 0) };
+            var nut = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, gon ? 0 : -6, 0, 0) };
             nut.Children.Add(NutTiLe(w));
             if (coThuNho) nut.Children.Add(NutKhung(w, KhThuNho, "Thu nhỏ", () => w.WindowState = WindowState.Minimized));
             nut.Children.Add(NutKhung(w, KhDong, "Đóng (Esc)", w.Close));
