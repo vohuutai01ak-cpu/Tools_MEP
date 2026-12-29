@@ -4,8 +4,19 @@ Công cụ MEP cho Revit và AutoCAD trên Windows.
 
 | Bộ công cụ | Chức năng | Tài liệu |
 | --- | --- | --- |
+| [HT2 Professional](HT2/Professional_Revit2024/) | Dựng tuyến, đổi kiểu, giá đỡ, Bóc KL, Dim và công cụ tuyến MEP. | [Hướng dẫn từng tool](HT2/Professional_Revit2024/docs/) |
 | [HT2 · Phát hành bản vẽ R7.9](HT2/PhatHanh/QA929-R7.9-Revit2024/) | Chọn Sheet theo bộ, cập nhật ngày trình và Rev, kiểm tra và xuất PDF/DWG trong Revit 2024. | [Cài đặt R7.9](#cài-đặt-r79) · [Cách dùng](#cách-dùng) |
 | [HTTools_CAD](HTTools_CAD/) | Add-in AutoCAD cho điều hòa thông gió, cấp thoát nước, PCCC, điện và các tác vụ dùng chung. | [Mã nguồn](HTTools_CAD/src/HTTools/Modules/) · [Build](HTTools_CAD/build.ps1) · [Cài đặt](HTTools_CAD/cai-dat.ps1) |
+
+## HT2 Professional · Revit 2024
+
+[Cài đặt và build](HT2/Professional_Revit2024/) · [6 DLL và family](HT2/Professional_Revit2024/build/) · [Mã nguồn](HT2/Professional_Revit2024/src/)
+
+- Dựng và hiệu chỉnh gồm [Dựng hình 3D](HT2/Professional_Revit2024/docs/Dung3D.md) · [Đổi kiểu và chia đốt](HT2/Professional_Revit2024/docs/DoiKieu.md) · [Đổi Level MEP](HT2/Professional_Revit2024/docs/Level.md) · [Đặt giá đỡ](HT2/Professional_Revit2024/docs/GiaDo.md)
+- Khối lượng và kiểm tra gồm [Bóc KL MEP](HT2/Professional_Revit2024/docs/BocKL.md) · [Kết quả lần trước](HT2/Professional_Revit2024/docs/KetQua.md) · [Nhật ký](HT2/Professional_Revit2024/docs/NhatKy.md) · [Dim MEP](HT2/Professional_Revit2024/docs/Dim.md)
+- Công cụ tuyến MEP gồm [Combine](HT2/Professional_Revit2024/docs/Common.md) · [Ống gió](HT2/Professional_Revit2024/docs/Duct.md) · [Ống nước](HT2/Professional_Revit2024/docs/Pipe.md) · [PCCC](HT2/Professional_Revit2024/docs/Fire.md) · [Máng cáp](HT2/Professional_Revit2024/docs/Tray.md) · [Fabrication](HT2/Professional_Revit2024/docs/Fabrication.md)
+
+[PCCC có bảng 22 lệnh theo kiểu nối và thông số](HT2/Professional_Revit2024/docs/Fire.md). Hình minh họa do HT2 vẽ lại.
 
 ## HT2 · Phát hành bản vẽ QA929 R7.9
 

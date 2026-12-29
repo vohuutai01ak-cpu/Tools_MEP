@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>HT2 Professional Revit 2024</Name>
+    <Assembly>HT2.Pro.Single.dll</Assembly>
+    <AddInId>65ea35ce-dcea-4090-ac05-afda80241bd3</AddInId>
+    <FullClassName>HT2.Professional</FullClassName>
+    <VendorId>HT2</VendorId>
+    <VendorDescription>HT2 MEP</VendorDescription>
+  </AddIn>
+</RevitAddIns>
